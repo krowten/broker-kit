@@ -187,7 +187,8 @@ stopped on purpose is still running, and one more job enqueued into the idle que
 handled within 3 s. Besides:
 
 - no message id is handled successfully more often than the work in flight allows: in all, at most
-  5 (a worker's concurrency) times the number of workers;
+  5 (a worker's concurrency) times the number of workers, or 10 (the default prefetch) on RabbitMQ,
+  where the acknowledgements of buffered messages die with a connection that dropped unnoticed;
 - the first job after the fault ended (the broker healthy again, the network back) starts within
   30 s;
 - every enqueue that failed failed within 35 s, on its own: the producer stops waiting at 60 s, and

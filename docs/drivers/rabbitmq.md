@@ -293,6 +293,11 @@ handler that finishes finds the next message already there. Credit is topped up 
 settled, in one flow frame once half of the buffer is free, so the buffer plus the deliveries being
 handled never exceed `prefetch`.
 
+The buffer also sets how many messages a failure can deliver twice. Acknowledgements are not
+answered by the broker, so when the connection dies unnoticed the worker keeps handling buffered
+messages whose acknowledgements are lost with it: up to `prefetch` duplicates per worker, not
+`concurrency` (see [Failure guarantees](../reference/failure-guarantees.md#duplicates-come-only-from-work-in-flight)).
+
 Without a buffer (`prefetch` equal to `maxInFlight`) every settle has to travel to the queue and
 come back as the next delivery before that handler slot works again. On a quorum queue that round
 trip includes a Raft write, flushed to disk: one cycle took 7 ms on an idle broker in testing (0.1 ms

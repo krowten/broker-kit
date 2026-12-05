@@ -54,14 +54,27 @@ in a process that must not wait out an outage (see [Redis: Dead connections](../
 
 ## Duplicates come only from work in flight
 
-After a failure, only the messages that had been handed to a handler and not yet acknowledged are
-delivered again. There are at most `concurrency` of them per worker the failure hit. A message whose
-acknowledgement the broker took is not delivered again, and the attempt number of a message never
-goes down (except after a Redis failover, which can roll back delivery counters).
+After a failure, only the messages a worker held and the broker had not taken an acknowledgement for
+are delivered again. A message whose acknowledgement the broker took is not delivered again, and the
+attempt number of a message never goes down (except after a Redis failover, which can roll back
+delivery counters).
 
-In the stand, with 5 handlers per worker, no scenario saw more than 5 duplicates. A send that failed
-with "maybe" and was sent again is a second message, not a redelivery; give it a `dedupKey` if that
-matters.
+How many a worker can hold depends on the driver:
+
+| Driver                  | Duplicates per worker the failure hit, at most |
+| ----------------------- | ---------------------------------------------- |
+| PostgreSQL, NATS, Redis | `concurrency`                                  |
+| RabbitMQ                | `prefetch` (2 × `concurrency` by default)      |
+
+On RabbitMQ an acknowledgement is not answered by the broker. When the connection dies without the
+driver noticing at once (a network partition, a broker that stops reading before it shuts down), the
+worker goes on handling the messages waiting in its [prefetch](../drivers/rabbitmq.md#prefetch)
+buffer, and their acknowledgements are lost with the connection: the broker delivers them again.
+Set `prefetch` to `concurrency` to bring the bound down to `concurrency`, at the cost of throughput.
+
+In the stand, with 5 handlers per worker, PostgreSQL, NATS and Redis never saw more than 5
+duplicates per scenario and RabbitMQ (prefetch 10) up to 8. A send that failed with "maybe" and was
+sent again is a second message, not a redelivery; give it a `dedupKey` if that matters.
 
 ## Recovery on its own within 30 s
 

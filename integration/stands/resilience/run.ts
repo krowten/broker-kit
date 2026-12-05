@@ -1,7 +1,7 @@
 // The resilience stand: workers and a producer run as containers next to real brokers, and the
 // stand restarts, pauses, cuts, fills or kills things while they work. Invariant of every scenario:
 // within the deadline every enqueued id was handled at least once and nothing is left waiting.
-// Duplicates are counted, and bounded by what was in flight. The retry scenarios also check attempt
+// Duplicates are counted, and bounded by what the workers held. The retry scenarios also check attempt
 // numbers, retry delays and dead letters. Checks name the guarantee of
 // docs/reference/failure-guarantees.md they hold the library to (G1..G11).
 // Run through `bun run stand resilience`; README.md says what it checks and why.
@@ -30,6 +30,8 @@ const PARTITION_MS = 90_000;
 const SCHEDULE_MS = 20_000;
 /** A worker's concurrency (app/app.mjs): the most one worker can be handling when a fault hits. */
 const CONCURRENCY = 5;
+/** The RabbitMQ driver's default prefetch (2 × concurrency): what one worker holds on RabbitMQ. */
+const PREFETCH = 2 * CONCURRENCY;
 /** G2, G8: a send that cannot succeed fails within 30 s; this allows for the stand's own timers. */
 const SEND_FAIL_MS = 35_000;
 /** G4: the first job is handled this soon after the fault is over. */
@@ -998,13 +1000,14 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 			problems.push('no enqueue failed while the broker refused writes');
 		}
 
-		// G3: a message is handled again only if it was in the handler when the fault hit.
+		// G3: a message is handled again only if the worker held it when the fault hit. On RabbitMQ
+		// that is the whole prefetch: settles sent into a connection that died unnoticed are lost too.
 		const perMessage = Map.groupBy(
 			all.filter((r) => r.ok),
 			(r) => r.msg
 		);
 		const again = [...perMessage.values()].reduce((n, list) => n + list.length - 1, 0);
-		const bound = CONCURRENCY * workers.length;
+		const bound = (driver.startsWith('rabbitmq') ? PREFETCH : CONCURRENCY) * workers.length;
 		if (again > bound)
 			problems.push(`${again} messages handled twice, more than ${bound} in flight`);
 
