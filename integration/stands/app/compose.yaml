@@ -1,0 +1,57 @@
+# The app stand's backing services: the broker images and settings of the root compose.yaml, the
+# shop's PostgreSQL database and an OpenTelemetry Collector, no host ports. The shop's services join
+# this project's network as containers. Started per broker and removed by run.ts.
+name: bk-app
+
+services:
+  # The shop's business database for every broker, and the broker itself on the PostgreSQL column.
+  postgres:
+    image: postgres:18
+    restart: 'no'
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+      POSTGRES_DB: shop
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U shop']
+      interval: 2s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    environment:
+      RABBITMQ_DEFAULT_USER: broker_kit
+      RABBITMQ_DEFAULT_PASS: broker_kit
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      retries: 30
+
+  nats:
+    image: nats:2.15-alpine
+    restart: 'no'
+    command: ['--jetstream', '--http_port', '8222']
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    restart: 'no'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+
+  # Receives OTLP over HTTP from every service and writes spans and metrics as OTLP JSON lines into
+  # the run's directory. The image has no shell, so no healthcheck: the SDK exporters retry.
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.165.0
+    restart: 'no'
+    user: '${STAND_USER:?run through run.ts}'
+    command: ['--config=/etc/otelcol/config.yaml']
+    volumes:
+      - ./collector.yaml:/etc/otelcol/config.yaml:ro
+      - ${OTEL_OUT:?run through run.ts}:/otel

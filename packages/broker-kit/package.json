@@ -1,0 +1,134 @@
+{
+	"name": "broker-kit",
+	"version": "0.1.0",
+	"description": "Background jobs and service-to-service messaging for TypeScript over PostgreSQL, RabbitMQ, NATS JetStream and Redis Streams, with CloudEvents messages and OpenTelemetry tracing.",
+	"license": "MIT",
+	"author": {
+		"name": "krowten",
+		"email": "me@krowten.dev",
+		"url": "https://github.com/krowten"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/krowten/broker-kit.git",
+		"directory": "packages/broker-kit"
+	},
+	"homepage": "https://krowten.github.io/broker-kit/",
+	"bugs": {
+		"url": "https://github.com/krowten/broker-kit/issues"
+	},
+	"keywords": [
+		"queue",
+		"jobs",
+		"background-jobs",
+		"messaging",
+		"pubsub",
+		"events",
+		"cloudevents",
+		"asyncapi",
+		"opentelemetry",
+		"postgresql",
+		"rabbitmq",
+		"nats",
+		"jetstream",
+		"redis",
+		"redis-streams",
+		"standard-schema"
+	],
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./memory": {
+			"types": "./dist/drivers/memory/index.d.ts",
+			"default": "./dist/drivers/memory/index.js"
+		},
+		"./postgres": {
+			"types": "./dist/drivers/postgres/index.d.ts",
+			"default": "./dist/drivers/postgres/index.js"
+		},
+		"./rabbitmq": {
+			"types": "./dist/drivers/rabbitmq/index.d.ts",
+			"default": "./dist/drivers/rabbitmq/index.js"
+		},
+		"./nats": {
+			"types": "./dist/drivers/nats/index.d.ts",
+			"default": "./dist/drivers/nats/index.js"
+		},
+		"./redis": {
+			"types": "./dist/drivers/redis/index.d.ts",
+			"default": "./dist/drivers/redis/index.js"
+		},
+		"./conformance": {
+			"types": "./dist/conformance/index.d.ts",
+			"default": "./dist/conformance/index.js"
+		},
+		"./asyncapi": {
+			"types": "./dist/asyncapi/index.d.ts",
+			"default": "./dist/asyncapi/index.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist",
+		"CHANGELOG.md",
+		"LICENSE",
+		"README.md"
+	],
+	"sideEffects": false,
+	"engines": {
+		"bun": ">=1.4",
+		"node": ">=22.17"
+	},
+	"scripts": {
+		"build": "rm -rf dist && tsc -p tsconfig.build.json",
+		"check": "bun check && bun check -p tsconfig.build.json",
+		"test": "bun test --pass-with-no-tests",
+		"prepack": "bun run build"
+	},
+	"dependencies": {
+		"@standard-schema/spec": "^1.1.0"
+	},
+	"peerDependencies": {
+		"@opentelemetry/api": "^1.9.0",
+		"pg": "^8.13.0",
+		"rhea": "^3.0.5",
+		"@nats-io/transport-node": "^3.2.0",
+		"@nats-io/jetstream": "^3.2.0",
+		"redis": "^6.0.0"
+	},
+	"peerDependenciesMeta": {
+		"pg": {
+			"optional": true
+		},
+		"rhea": {
+			"optional": true
+		},
+		"@nats-io/transport-node": {
+			"optional": true
+		},
+		"@nats-io/jetstream": {
+			"optional": true
+		},
+		"redis": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@asyncapi/parser": "^3.6.6",
+		"@nats-io/jetstream": "^3.4.0",
+		"@nats-io/transport-node": "^3.4.0",
+		"@opentelemetry/api": "^1.10.0",
+		"@opentelemetry/sdk-trace-base": "^2.12.0",
+		"@types/pg": "^8.23.1",
+		"pg": "^8.23.1",
+		"redis": "^6.3.1",
+		"rhea": "^3.0.5",
+		"typebox": "^1.4.7",
+		"typebox-standard-schema": "^0.1.0",
+		"valibot": "^1.5.0",
+		"zod": "^4.6.7"
+	}
+}

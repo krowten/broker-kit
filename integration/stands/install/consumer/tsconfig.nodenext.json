@@ -1,0 +1,13 @@
+{
+	"compilerOptions": {
+		"target": "ES2023",
+		"module": "nodenext",
+		"strict": true,
+		"exactOptionalPropertyTypes": true,
+		"noUncheckedIndexedAccess": true,
+		"skipLibCheck": false,
+		"noEmit": true,
+		"types": ["node"]
+	},
+	"files": ["usage.ts"]
+}

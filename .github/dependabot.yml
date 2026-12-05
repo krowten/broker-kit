@@ -1,0 +1,40 @@
+version: 2
+
+updates:
+  - package-ecosystem: bun
+    directories: [/, /integration]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # Majors by hand: site/ pins TypeScript 6 on purpose (TypeDoc does not support 7
+      # yet), and a new major of the compiler is a deliberate upgrade everywhere else too.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+    groups:
+      # one PR per family, so a review is about a change rather than a version bump
+      brokers:
+        patterns:
+          - pg
+          - '@types/pg'
+          - rhea
+          - redis
+          - '@nats-io/*'
+      opentelemetry:
+        patterns:
+          - '@opentelemetry/*'
+      docs:
+        patterns:
+          - svelte-edda
+          - typedoc*
+      validation:
+        patterns:
+          - zod
+          - valibot
+          - typebox*
+          - '@standard-schema/*'
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

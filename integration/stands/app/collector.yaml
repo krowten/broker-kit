@@ -1,0 +1,26 @@
+# OTLP in, OTLP JSON lines out: one file for spans, one for metrics, read by run.ts.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  file/traces:
+    path: /otel/traces.jsonl
+    flush_interval: 500ms
+  file/metrics:
+    path: /otel/metrics.jsonl
+    flush_interval: 500ms
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [file/traces]
+    metrics:
+      receivers: [otlp]
+      exporters: [file/metrics]
+  telemetry:
+    metrics:
+      level: none

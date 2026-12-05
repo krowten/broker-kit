@@ -1,0 +1,18 @@
+{
+	"name": "broker-kit-integration",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"description": "Integration stand for broker-kit: the library as a stranger installs it, against real brokers",
+	"author": {
+		"name": "krowten",
+		"email": "me@krowten.dev",
+		"url": "https://github.com/krowten"
+	},
+	"scripts": {
+		"stand": "bun scripts/stand.ts"
+	},
+	"devDependencies": {
+		"@types/bun": "^1.4.4"
+	}
+}

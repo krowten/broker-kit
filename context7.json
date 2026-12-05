@@ -1,0 +1,15 @@
+{
+	"$schema": "https://context7.com/schema/context7.json",
+	"projectTitle": "broker-kit",
+	"description": "Background jobs and service-to-service messaging for TypeScript over PostgreSQL, RabbitMQ, NATS JetStream and Redis Streams, with CloudEvents messages that services in other languages can read and write.",
+	"folders": ["docs"],
+	"rules": [
+		"Install `broker-kit` and `@opentelemetry/api`, plus the client of your broker: `pg`, `rhea`, `@nats-io/transport-node` with `@nats-io/jetstream`, or `redis`. The application creates the client and passes it to the driver; broker-kit opens no connection with settings of its own.",
+		"Drivers are imported from subpaths: `broker-kit/postgres`, `broker-kit/rabbitmq`, `broker-kit/nats`, `broker-kit/redis`, `broker-kit/memory` (tests and local development).",
+		"Describe messages with `defineJob` or `defineEvent` and any Standard Schema validator (Zod, Valibot, ArkType, TypeBox), then `createBus({ driver })`.",
+		"Jobs: `bus.enqueue(job, payload)` and `bus.work(job, handler)`. Events: `bus.publish(event, payload)` and `bus.subscribe(event, group, handler)`; every group gets its own copy.",
+		"Group names use lowercase letters, digits, `_` and `-`, no dots. A failed message is retried with backoff and then dead-lettered to `<topic>.<group>.dlq`; read or requeue it with `bus.deadLetters(contract, group)`. Throw `NonRetryableError` to skip the retries.",
+		"Messages are CloudEvents 1.0 in binary mode with W3C trace context; see `docs/reference/message-format.md` and `docs/guides/other-languages.md` to send or read them from Python, Go or any other language.",
+		"`docs/api` is the API reference generated from the JSDoc; every code example in `docs/` is copied from code that runs in the integration stand."
+	]
+}

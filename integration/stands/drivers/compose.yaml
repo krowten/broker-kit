@@ -1,0 +1,65 @@
+# The drivers stand's brokers: the oldest and the newest of each line, no host ports. The suite runs
+# in Node containers on this project's network. Started one at a time and removed by run.ts.
+name: bk-drivers
+
+services:
+  # 15 is the oldest release PostgreSQL still supports on 2026-11-14 (14 reached end of life on
+  # 2026-11-12); `run.ts` also holds the oldest that works.
+  postgres-min:
+    image: postgres:15
+    restart: 'no'
+    environment: &postgres-env
+      POSTGRES_USER: broker_kit
+      POSTGRES_PASSWORD: broker_kit
+      POSTGRES_DB: broker_kit
+    healthcheck: &postgres-health
+      test: ['CMD-SHELL', 'pg_isready -U broker_kit']
+      interval: 2s
+      retries: 30
+  postgres-latest:
+    image: postgres:18
+    restart: 'no'
+    environment: *postgres-env
+    healthcheck: *postgres-health
+
+  rabbitmq-min:
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    environment: &rabbitmq-env
+      RABBITMQ_DEFAULT_USER: broker_kit
+      RABBITMQ_DEFAULT_PASS: broker_kit
+    healthcheck: &rabbitmq-health
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      retries: 30
+  rabbitmq-latest:
+    image: rabbitmq:4-management
+    restart: 'no'
+    environment: *rabbitmq-env
+    healthcheck: *rabbitmq-health
+
+  nats-min:
+    image: nats:2.12-alpine
+    restart: 'no'
+    command: ['--jetstream', '--http_port', '8222']
+    healthcheck: &nats-health
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+  nats-latest:
+    image: nats:2-alpine
+    restart: 'no'
+    command: ['--jetstream', '--http_port', '8222']
+    healthcheck: *nats-health
+
+  redis-min:
+    image: redis:8.4
+    restart: 'no'
+    healthcheck: &redis-health
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+  redis-latest:
+    image: redis:8
+    restart: 'no'
+    healthcheck: *redis-health

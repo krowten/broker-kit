@@ -1,0 +1,16 @@
+{
+	// Published code must run on Node, Bun and Deno: only web-standard globals here, no Bun or
+	// Node types. A Bun API in src/ fails this build instead of breaking Node users.
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"lib": ["ES2023", "DOM"],
+		"types": [],
+		"rootDir": "src",
+		"outDir": "dist",
+		"declaration": true,
+		"declarationMap": true,
+		"sourceMap": true
+	},
+	"include": ["src"],
+	"exclude": ["src/**/*.test.ts"]
+}

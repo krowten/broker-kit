@@ -1,0 +1,44 @@
+# The interop stand's brokers: the images of the root compose.yaml, no host ports. The Python, Go
+# and TypeScript services join this project's network. Started and removed by run.ts.
+name: bk-interop
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    environment:
+      RABBITMQ_DEFAULT_USER: broker_kit
+      RABBITMQ_DEFAULT_PASS: broker_kit
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      retries: 30
+
+  nats:
+    image: nats:2.15-alpine
+    restart: 'no'
+    command: ['--jetstream', '--http_port', '8222']
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    restart: 'no'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+
+  postgres:
+    image: postgres:18
+    restart: 'no'
+    environment:
+      POSTGRES_USER: broker_kit
+      POSTGRES_PASSWORD: broker_kit
+      POSTGRES_DB: broker_kit
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U broker_kit']
+      interval: 2s
+      retries: 30

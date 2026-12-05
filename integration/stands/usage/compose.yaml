@@ -1,0 +1,74 @@
+# The usage stand's brokers. They share one network namespace (the postgres container's), so the
+# programs reach every broker on localhost and its default port, exactly as the documentation's
+# snippets write it. No host ports. Started and removed by run.ts.
+name: bk-usage
+
+services:
+  postgres:
+    image: postgres:18
+    restart: 'no'
+    environment:
+      POSTGRES_USER: broker_kit
+      POSTGRES_PASSWORD: broker_kit
+      POSTGRES_DB: broker_kit
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U broker_kit']
+      interval: 2s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    network_mode: 'service:postgres'
+    environment:
+      RABBITMQ_DEFAULT_USER: user
+      RABBITMQ_DEFAULT_PASS: password
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      retries: 30
+
+  nats:
+    image: nats:2.15-alpine
+    restart: 'no'
+    network_mode: 'service:postgres'
+    command: ['--jetstream', '--http_port', '8222']
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    restart: 'no'
+    network_mode: 'service:postgres'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+
+  # Three primaries in one container, as in the root compose.yaml: they announce 127.0.0.1, which
+  # the programs reach because they share this network namespace.
+  redis-cluster:
+    image: redis:8
+    restart: 'no'
+    network_mode: 'service:postgres'
+    entrypoint: ['sh', '-c']
+    command:
+      - |
+        trap 'kill 0' TERM INT
+        # Redis 8.12 refuses a cluster bus without TLS unless told it is reachable by trusted hosts
+        # only; nothing outside this namespace reaches it.
+        for port in 7001 7002 7003; do
+          redis-server --port $$port --cluster-enabled yes --cluster-config-file nodes-$$port.conf \
+            --cluster-announce-ip 127.0.0.1 --save '' --appendonly no \
+            --cluster-bus-port-protected-mode no &
+        done
+        until redis-cli -p 7001 ping && redis-cli -p 7002 ping && redis-cli -p 7003 ping; do sleep 0.2; done
+        redis-cli -p 7001 cluster info | grep -q cluster_state:ok ||
+          redis-cli --cluster create 127.0.0.1:7001 127.0.0.1:7002 127.0.0.1:7003 --cluster-yes
+        wait
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -p 7001 cluster info | grep -q cluster_state:ok']
+      interval: 2s
+      retries: 30

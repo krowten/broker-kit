@@ -1,0 +1,20 @@
+// The programs run on Node with type stripping, so imports keep their .ts extension and only
+// erasable syntax is allowed. Strict like a careful user's project. The tutorial shows this file.
+// #region tutorial-tsconfig
+{
+	"compilerOptions": {
+		"target": "ES2023",
+		"module": "nodenext",
+		"allowImportingTsExtensions": true,
+		"erasableSyntaxOnly": true,
+		"verbatimModuleSyntax": true,
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"skipLibCheck": true,
+		"noEmit": true,
+		"types": ["node"]
+	},
+	"include": ["**/*.ts"],
+	"exclude": ["node_modules"]
+}
+// #endregion

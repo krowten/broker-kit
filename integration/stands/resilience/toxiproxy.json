@@ -1,0 +1,13 @@
+[
+	{ "name": "postgres", "listen": "0.0.0.0:5432", "upstream": "postgres:5432", "enabled": true },
+	{ "name": "rabbitmq", "listen": "0.0.0.0:5672", "upstream": "rabbitmq:5672", "enabled": true },
+	{ "name": "nats", "listen": "0.0.0.0:4222", "upstream": "nats:4222", "enabled": true },
+	{ "name": "redis", "listen": "0.0.0.0:6379", "upstream": "redis:6379", "enabled": true },
+	{ "name": "pgbouncer", "listen": "0.0.0.0:6432", "upstream": "pgbouncer:5432", "enabled": true },
+	{
+		"name": "redis-ha",
+		"listen": "0.0.0.0:6380",
+		"upstream": "redis-primary:6379",
+		"enabled": true
+	}
+]

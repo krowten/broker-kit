@@ -1,0 +1,19 @@
+{
+	"name": "broker-kit-site",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "svelte-edda dev",
+		"build": "svelte-edda build",
+		"check": "svelte-edda check",
+		"generate": "svelte-edda generate",
+		"preview": "svelte-edda preview"
+	},
+	"devDependencies": {
+		"svelte-edda": "^0.2.0",
+		"typedoc": "^0.28.20",
+		"typedoc-plugin-frontmatter": "^1.3.3",
+		"typedoc-plugin-markdown": "^4.14.1",
+		"typescript": "~6.0.0"
+	}
+}

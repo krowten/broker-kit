@@ -1,0 +1,49 @@
+name: Integration
+
+# The stands that need brokers: by hand, and before every release (release.yml calls this workflow
+# and stages nothing unless every stand passes). `install` runs on every push in ci.yml.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  stand:
+    name: Stand ${{ matrix.stand }}${{ matrix.drivers && format(' ({0})', matrix.drivers) || '' }}
+    runs-on: ubuntu-latest
+    # load runs about 60 minutes; resilience about 3 hours in all, so it is split by column into
+    # jobs of 20 to 45 minutes, well inside the 6-hour limit of a job
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stand: usage
+          - stand: interop
+          - stand: drivers
+          - stand: app
+          - stand: load
+          - { stand: resilience, drivers: postgres }
+          - { stand: resilience, drivers: pgbouncer }
+          - { stand: resilience, drivers: rabbitmq }
+          - { stand: resilience, drivers: nats }
+          - { stand: resilience, drivers: redis }
+          - stand: resilience
+            drivers: nats-cluster,rabbitmq-cluster,redis-replica,redis-cluster
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - working-directory: integration
+        # DRIVERS only where the entry sets it: an empty value would select no column at all
+        run: >-
+          bun install --frozen-lockfile &&
+          ${{ matrix.drivers && format('DRIVERS={0}', matrix.drivers) || '' }} bun run stand ${{ matrix.stand }}

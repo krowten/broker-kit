@@ -1,0 +1,81 @@
+# Local development and tests only. Start with `bun run services:up`; nothing here restarts on reboot.
+services:
+  postgres:
+    image: postgres:18
+    restart: 'no'
+    environment:
+      POSTGRES_USER: broker_kit
+      POSTGRES_PASSWORD: broker_kit
+      POSTGRES_DB: broker_kit
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U broker_kit']
+      interval: 2s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    environment:
+      RABBITMQ_DEFAULT_USER: broker_kit
+      RABBITMQ_DEFAULT_PASS: broker_kit
+    ports:
+      - '${RABBITMQ_PORT:-5672}:5672'
+      - '${RABBITMQ_UI_PORT:-15672}:15672'
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      retries: 30
+
+  nats:
+    image: nats:2.15-alpine
+    restart: 'no'
+    command: ['--jetstream', '--http_port', '8222']
+    ports:
+      - '${NATS_PORT:-4222}:4222'
+      - '${NATS_MONITOR_PORT:-8222}:8222'
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    restart: 'no'
+    ports:
+      - '${REDIS_PORT:-6379}:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+
+  # Three primaries in one container. They announce 127.0.0.1, which reaches them both from each
+  # other (inside the container) and from the host (the ports are mapped one to one), so the host
+  # ports are fixed: the announced port must be the one the client dials.
+  redis-cluster:
+    image: redis:8
+    restart: 'no'
+    entrypoint: ['sh', '-c']
+    command:
+      - |
+        trap 'kill 0' TERM INT
+        # Redis 8.12 refuses a cluster bus without TLS unless told it is reachable by trusted hosts
+        # only; the bus ports are not published here.
+        for port in 7001 7002 7003; do
+          redis-server --port $$port --cluster-enabled yes --cluster-config-file nodes-$$port.conf \
+            --cluster-announce-ip 127.0.0.1 --save '' --appendonly no \
+            --cluster-bus-port-protected-mode no &
+        done
+        until redis-cli -p 7001 ping && redis-cli -p 7002 ping && redis-cli -p 7003 ping; do sleep 0.2; done
+        redis-cli -p 7001 cluster info | grep -q cluster_state:ok ||
+          redis-cli --cluster create 127.0.0.1:7001 127.0.0.1:7002 127.0.0.1:7003 --cluster-yes
+        wait
+    ports:
+      - '7001:7001'
+      - '7002:7002'
+      - '7003:7003'
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -p 7001 cluster info | grep -q cluster_state:ok']
+      interval: 2s
+      retries: 30

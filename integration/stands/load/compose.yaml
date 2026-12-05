@@ -1,0 +1,46 @@
+# The load stand's brokers: the images and settings of the root compose.yaml, no host ports. The app
+# reaches them on this project's network. Started one at a time and removed by run.ts.
+name: bk-load
+
+services:
+  postgres:
+    image: postgres:18
+    restart: 'no'
+    # Counts the driver's queries by kind (claims per message, idle polls); not in the root compose.
+    command: ['postgres', '-c', 'shared_preload_libraries=pg_stat_statements']
+    environment:
+      POSTGRES_USER: broker_kit
+      POSTGRES_PASSWORD: broker_kit
+      POSTGRES_DB: broker_kit
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U broker_kit']
+      interval: 2s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    environment:
+      RABBITMQ_DEFAULT_USER: broker_kit
+      RABBITMQ_DEFAULT_PASS: broker_kit
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      retries: 30
+
+  nats:
+    image: nats:2.15-alpine
+    restart: 'no'
+    command: ['--jetstream', '--http_port', '8222']
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    restart: 'no'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30

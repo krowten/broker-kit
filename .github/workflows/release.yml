@@ -1,0 +1,58 @@
+name: Release
+
+# Stages a release on npm when a `v*` tag is pushed; a maintainer then approves it on
+# npmjs.com (Staged Packages) with 2FA. The tag must match `version` in the package's package.json.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # every stand with brokers; nothing is staged unless all of them pass
+  stands:
+    uses: ./.github/workflows/integration.yml
+
+  publish:
+    needs: stands
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # signs the npm provenance statement; only this job gets it
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      # npm 11.15+ for `npm stage`; also writes the registry auth
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check the tag matches package.json
+        working-directory: packages/broker-kit
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: bun install --frozen-lockfile
+      # The tag may point at a commit CI never ran on: everything CI runs, runs here too.
+      - run: bun run build
+      - run: bun run check
+      - run: bun run fmt --check
+      - run: bun test scripts
+      - run: bun run snippets --check
+      - run: bun run docs:check
+      - run: bun run services:up
+      - run: bun run test
+      - if: always()
+        run: docker compose down -v
+      - working-directory: integration
+        run: bun install --frozen-lockfile && bun run stand install
+      # Staged, not published: the token can only stage, and a release goes live only after a
+      # maintainer approves it with 2FA. `prepack` builds dist.
+      - working-directory: packages/broker-kit
+        run: npm stage publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

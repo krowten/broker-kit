@@ -1,0 +1,199 @@
+# The resilience stand's brokers: the images and settings of the root compose.yaml, no host ports.
+# Workers and producers reach them on this project's network. Started and removed by run.ts.
+name: bk-resilience
+
+services:
+  postgres:
+    image: postgres:18
+    restart: 'no'
+    environment:
+      POSTGRES_USER: broker_kit
+      POSTGRES_PASSWORD: broker_kit
+      POSTGRES_DB: broker_kit
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U broker_kit']
+      interval: 2s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    environment:
+      RABBITMQ_DEFAULT_USER: broker_kit
+      RABBITMQ_DEFAULT_PASS: broker_kit
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      retries: 30
+
+  nats:
+    image: nats:2.15-alpine
+    restart: 'no'
+    # JetStream with a storage limit (nats.conf): the overflow scenario fills it with a ballast stream.
+    command: ['-c', '/config/nats.conf', '--http_port', '8222']
+    volumes:
+      - ./nats.conf:/config/nats.conf:ro
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz?js-enabled-only=true']
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8
+    restart: 'no'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+
+  # A Redis primary and its replica for the `redis-replica` column, reached through Toxiproxy's
+  # `redis-ha` proxy (6380) like a managed service's endpoint: the failover kills the primary,
+  # promotes the replica and points the proxy at it.
+  redis-primary:
+    image: redis:8
+    restart: 'no'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      retries: 30
+  redis-replica:
+    image: redis:8
+    restart: 'no'
+    command: ['redis-server', '--replicaof', 'redis-primary', '6379']
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'redis-cli info replication | grep -qE "master_link_status:up|role:master"']
+      interval: 2s
+      retries: 30
+
+  # A three-node Redis Cluster in one container for the `redis-cluster` column, as in the root
+  # compose.yaml, but announcing the container's address on this network.
+  redis-cluster:
+    image: redis:8
+    restart: 'no'
+    entrypoint: ['sh', '-c']
+    command:
+      - |
+        trap 'kill 0' TERM INT
+        ip=$$(hostname -i)
+        for port in 7001 7002 7003; do
+          redis-server --port $$port --cluster-enabled yes --cluster-config-file nodes-$$port.conf \
+            --cluster-announce-ip $$ip --save '' --appendonly no --cluster-bus-port-protected-mode no &
+        done
+        until redis-cli -p 7001 ping && redis-cli -p 7002 ping && redis-cli -p 7003 ping; do sleep 0.2; done
+        redis-cli -p 7001 cluster info | grep -q cluster_state:ok ||
+          redis-cli --cluster create $$ip:7001 $$ip:7002 $$ip:7003 --cluster-yes
+        wait
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -p 7001 cluster info | grep -q cluster_state:ok']
+      interval: 2s
+      retries: 30
+
+  # A three-node RabbitMQ cluster for the `rabbitmq-cluster` column: quorum queues with three
+  # replicas, and the leader scenarios kill the node that leads the job's queue.
+  rmq-a: &rmq-node
+    image: rabbitmq:4.4-management
+    restart: 'no'
+    hostname: rmq-a
+    environment: &rmq-env
+      RABBITMQ_DEFAULT_USER: broker_kit
+      RABBITMQ_DEFAULT_PASS: broker_kit
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -setcookie bk-resilience
+      RABBITMQ_CTL_ERL_ARGS: -setcookie bk-resilience
+    volumes:
+      - ./rabbitmq-cluster.conf:/etc/rabbitmq/conf.d/90-cluster.conf:ro
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_running']
+      interval: 5s
+      retries: 30
+  rmq-b:
+    <<: *rmq-node
+    hostname: rmq-b
+  rmq-c:
+    <<: *rmq-node
+    hostname: rmq-c
+
+  # PostgreSQL behind a transaction pooler, for the `pgbouncer` column (the driver with notify: false).
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    restart: 'no'
+    environment:
+      DB_HOST: postgres
+      DB_USER: broker_kit
+      DB_PASSWORD: broker_kit
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-p', '5432']
+      interval: 2s
+      retries: 30
+
+  # A three-node JetStream cluster for the `nats-cluster` column (the driver with `replicas: 3`): the
+  # leader scenarios kill the node that leads a stream, a consumer or the meta group.
+  nats-a: &nats-node
+    image: nats:2.15-alpine
+    restart: 'no'
+    command:
+      - --jetstream
+      - --http_port=8222
+      - --server_name=nats-a
+      - --cluster_name=bk
+      - --cluster=nats://0.0.0.0:6222
+      - --routes=nats://nats-a:6222,nats://nats-b:6222,nats://nats-c:6222
+    healthcheck:
+      # Without parameters healthz also waits for this node's streams and consumers to catch up.
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:8222/healthz']
+      interval: 2s
+      retries: 30
+  nats-b:
+    <<: *nats-node
+    command:
+      - --jetstream
+      - --http_port=8222
+      - --server_name=nats-b
+      - --cluster_name=bk
+      - --cluster=nats://0.0.0.0:6222
+      - --routes=nats://nats-a:6222,nats://nats-b:6222,nats://nats-c:6222
+  nats-c:
+    <<: *nats-node
+    command:
+      - --jetstream
+      - --http_port=8222
+      - --server_name=nats-c
+      - --cluster_name=bk
+      - --cluster=nats://0.0.0.0:6222
+      - --routes=nats://nats-a:6222,nats://nats-b:6222,nats://nats-c:6222
+
+  # A TCP proxy in front of every broker, on the broker's own port: the network scenarios point the
+  # worker at `toxiproxy` instead of the broker and cut or slow the link (toxiproxy.json). PgBouncer's
+  # proxy listens on 6432, since 5432 is PostgreSQL's.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    restart: 'no'
+    command: ['-host=0.0.0.0', '-config=/config/toxiproxy.json']
+    volumes:
+      - ./toxiproxy.json:/config/toxiproxy.json:ro
+    healthcheck:
+      test: ['CMD', '/toxiproxy-cli', 'list']
+      interval: 2s
+      retries: 30
+
+  # Not a service: Node with libfaketime, for the clock scenario's workers and producer. `run.ts`
+  # builds it; it never starts.
+  faketime:
+    image: bk-resilience-faketime
+    build:
+      dockerfile_inline: |
+        FROM node:24-alpine
+        RUN apk add --no-cache libfaketime
+    profiles: [tools]
+
+  # Not a service: the image the partition scenarios run in a worker's network namespace to drop its
+  # packets (nftables) and list its sockets (ss). `run.ts` builds it; it never starts.
+  net:
+    image: bk-resilience-net
+    build:
+      dockerfile_inline: |
+        FROM alpine:3.22
+        RUN apk add --no-cache nftables iproute2
+    profiles: [tools]
