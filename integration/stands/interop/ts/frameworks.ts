@@ -34,8 +34,10 @@ client.on('error', (error) => console.error(error));
 await client.connect();
 const connection = await connect({ servers: NATS_URL });
 
-// #region framework-drivers
+// #region faststream-driver
 const fastStreamDriver = redis({ client, prefix: 'fs', entryFormat: fastStream });
+// #endregion
+// #region watermill-driver
 const watermillDriver = redis({ client, prefix: 'wm', entryFormat: watermill });
 // #endregion
 

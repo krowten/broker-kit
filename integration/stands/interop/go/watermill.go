@@ -57,41 +57,52 @@ func runWatermill(ctx context.Context, broker string, doc Document) error {
 	}
 	fmt.Printf("payments (Watermill, %s) is waiting for orders\n", broker)
 	for msg := range messages {
-		ce := attributesOf(broker, msg.Metadata)
-		if ce["type"] == "order.placed" {
-			var order Order
-			if err := json.Unmarshal(msg.Payload, &order); err != nil {
-				return err
-			}
-			body, err := json.Marshal(Payment{order.OrderID, 4200, "EUR"})
-			if err != nil {
-				return err
-			}
-			reply := message.NewMessage(uuid.NewString(), body)
-			attributes := map[string]string{
-				"specversion": "1.0",
-				"id":          reply.UUID,
-				"source":      "payments",
-				"type":        "payment.captured",
-				"time":        time.Now().UTC().Format(time.RFC3339Nano),
-			}
-			if subject, ok := ce["subject"]; ok {
-				attributes["subject"] = subject
-			}
-			reply.Metadata = metadataOf(broker, attributes)
-			// The order's trace context goes on as traceparent, on every broker.
-			if traceparent := msg.Metadata.Get("traceparent"); traceparent != "" {
-				reply.Metadata.Set("traceparent", traceparent)
-			}
-			if err := publisher.Publish(payments, reply); err != nil {
-				return err
-			}
+		// A failed reply comes back (Nack) and is tried again; the loop goes on either way.
+		if err := handleOrder(broker, msg, publisher, payments); err != nil {
+			fmt.Printf("payments: message %s: %v\n", msg.UUID, err)
+			msg.Nack()
+			continue
 		}
 		msg.Ack()
 	}
-	// #endregion
 	return nil
 }
+
+func handleOrder(broker string, msg *message.Message, publisher message.Publisher, payments string) error {
+	ce := attributesOf(broker, msg.Metadata)
+	if ce["type"] != "order.placed" {
+		return nil
+	}
+	var order Order
+	if err := json.Unmarshal(msg.Payload, &order); err != nil {
+		// Redelivering it would fail the same way: drop it, with a trace in the log.
+		fmt.Printf("payments: dropping message %s, its body is not an order: %v\n", msg.UUID, err)
+		return nil
+	}
+	body, err := json.Marshal(Payment{order.OrderID, 4200, "EUR"})
+	if err != nil {
+		return err
+	}
+	reply := message.NewMessage(uuid.NewString(), body)
+	attributes := map[string]string{
+		"specversion": "1.0",
+		"id":          reply.UUID,
+		"source":      "payments",
+		"type":        "payment.captured",
+		"time":        time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if subject, ok := ce["subject"]; ok {
+		attributes["subject"] = subject
+	}
+	reply.Metadata = metadataOf(broker, attributes)
+	// The order's trace context goes on as traceparent, on every broker.
+	if traceparent := msg.Metadata.Get("traceparent"); traceparent != "" {
+		reply.Metadata.Set("traceparent", traceparent)
+	}
+	return publisher.Publish(payments, reply)
+}
+
+// #endregion
 
 // nackFirst turns the first delivery of every message down once, so that the stand sees Watermill
 // take a redelivered message on every broker (on RabbitMQ one with x-delivery-count).
@@ -121,8 +132,8 @@ func (s nackFirst) Subscribe(ctx context.Context, topic string) (<-chan *message
 // #region watermill-attributes
 // The CloudEvents attributes under each broker's names: cloudEvents_x on RabbitMQ (the AMQP
 // binding), ce-x percent-encoded on NATS (the NATS binding), ce-x as is in broker-kit's Redis
-// headers. The content type travels as content-type, except on RabbitMQ, where it is the AMQP
-// property (see watermillRabbitmq).
+// headers. The content type travels as the attribute ce-datacontenttype on NATS, as content-type in
+// broker-kit's Redis headers, and as the AMQP property on RabbitMQ (see watermillRabbitmq).
 func metadataOf(broker string, attributes map[string]string) message.Metadata {
 	metadata := message.Metadata{}
 	for name, value := range attributes {
@@ -152,7 +163,10 @@ func attributesOf(broker string, metadata message.Metadata) map[string]string {
 	for name, value := range metadata {
 		if attribute, ok := strings.CutPrefix(name, prefix); ok {
 			if broker == "nats" {
-				value, _ = url.PathUnescape(value)
+				// A value with a broken escape is kept as it came rather than emptied.
+				if decoded, err := url.PathUnescape(value); err == nil {
+					value = decoded
+				}
 			}
 			attributes[attribute] = value
 		}
@@ -198,7 +212,9 @@ func watermillRabbitmq(doc Document) (message.Subscriber, message.Publisher, err
 		// message-id when there is one.
 		PostprocessPublishing: func(publishing amqp091.Publishing) amqp091.Publishing {
 			publishing.ContentType = "application/json"
-			publishing.MessageId = publishing.Headers["cloudEvents_id"].(string)
+			if id, ok := publishing.Headers["cloudEvents_id"].(string); ok {
+				publishing.MessageId = id
+			}
 			return publishing
 		},
 	}

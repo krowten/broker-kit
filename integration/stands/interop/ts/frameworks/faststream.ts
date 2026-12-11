@@ -17,6 +17,11 @@ export const fastStream: RedisEntryFormat = {
 		const strings = Object.entries(headers)
 			.flat()
 			.map((s) => utf8.encode(s));
+		// Lengths and the header count are 16-bit: a longer one would wrap around and break the frame.
+		const tooLong = strings.find((s) => s.byteLength > 0xffff);
+		if (tooLong || strings.length / 2 > 0xffff) {
+			throw new RangeError('FastStream frames hold header names and values of at most 64 KiB');
+		}
 		const bodyAt = HEADERS_AT + 2 + strings.reduce((n, s) => n + 2 + s.byteLength, 0);
 		const data = new Uint8Array(bodyAt + body.byteLength);
 		const view = new DataView(data.buffer);
@@ -41,10 +46,15 @@ export const fastStream: RedisEntryFormat = {
 		}
 		const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 		if (view.getUint16(MARKER.length) !== 1) return undefined;
+		const bodyAt = view.getUint32(MARKER.length + 6);
 		let at = view.getUint32(MARKER.length + 2);
+		// A cut or broken frame is not FastStream's either: broker-kit dead-letters what neither reads.
+		const fits = (length: number) => at + length <= bodyAt && bodyAt <= data.byteLength;
+		if (!fits(2)) return undefined;
 		const count = view.getUint16(at);
 		at += 2;
 		const readString = () => {
+			if (!fits(2) || !fits(2 + view.getUint16(at))) return undefined;
 			const length = view.getUint16(at);
 			const value = text.decode(data.subarray(at + 2, at + 2 + length));
 			at += 2 + length;
@@ -53,9 +63,11 @@ export const fastStream: RedisEntryFormat = {
 		const headers: Headers = {};
 		for (let i = 0; i < count; i++) {
 			const name = readString();
-			headers[name] = readString();
+			const value = readString();
+			if (name === undefined || value === undefined) return undefined;
+			headers[name] = value;
 		}
-		const body = data.subarray(view.getUint32(MARKER.length + 6));
+		const body = data.subarray(bodyAt);
 		return { id: headers['ce-id'] ?? '', headers, body };
 	}
 };

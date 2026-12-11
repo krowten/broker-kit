@@ -104,13 +104,15 @@ def encode(value: str) -> str:
     return quote(value, safe="".join(chr(c) for c in range(0x21, 0x7F) if chr(c) not in '"%'))
 
 
-# A durable pull consumer of the group on broker-kit's stream, like broker-kit's own. On an error,
-# nak the message for redelivery instead of terminating it, FastStream's default.
+# A durable pull consumer of the group on broker-kit's stream, like broker-kit's own: from new
+# messages on, not the whole stream. On an error, nak the message for redelivery instead of
+# terminating it, FastStream's default.
 @nats.subscriber(
     consumer["filterSubjects"][0],
     stream=JStream(nats_doc["channels"]["order.placed"]["x-nats-stream"], declare=False),
     durable=consumer["name"],
     pull_sub=PullSub(),
+    deliver_policy=DeliverPolicy.NEW,
     ack_policy=AckPolicy.NACK_ON_ERROR,
 )
 async def on_nats_order(order: dict, msg: NatsMessage):
@@ -122,7 +124,13 @@ async def on_nats_order(order: dict, msg: NatsMessage):
     await nats.publish(
         shipment(order),
         channel["address"],
-        headers={**{f"ce-{k}": encode(v) for k, v in reply.items()}, **trace(msg.headers)},
+        # The binding's name for the content type; FastStream also sets content-type, which
+        # broker-kit reads only when the attribute is missing.
+        headers={
+            **{f"ce-{k}": encode(v) for k, v in reply.items()},
+            "ce-datacontenttype": "application/json",
+            **trace(msg.headers),
+        },
         stream=channel["x-nats-stream"],
     )
 ```
@@ -154,6 +162,11 @@ export const fastStream: RedisEntryFormat = {
 		const strings = Object.entries(headers)
 			.flat()
 			.map((s) => utf8.encode(s));
+		// Lengths and the header count are 16-bit: a longer one would wrap around and break the frame.
+		const tooLong = strings.find((s) => s.byteLength > 0xffff);
+		if (tooLong || strings.length / 2 > 0xffff) {
+			throw new RangeError('FastStream frames hold header names and values of at most 64 KiB');
+		}
 		const bodyAt = HEADERS_AT + 2 + strings.reduce((n, s) => n + 2 + s.byteLength, 0);
 		const data = new Uint8Array(bodyAt + body.byteLength);
 		const view = new DataView(data.buffer);
@@ -178,10 +191,15 @@ export const fastStream: RedisEntryFormat = {
 		}
 		const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 		if (view.getUint16(MARKER.length) !== 1) return undefined;
+		const bodyAt = view.getUint32(MARKER.length + 6);
 		let at = view.getUint32(MARKER.length + 2);
+		// A cut or broken frame is not FastStream's either: broker-kit dead-letters what neither reads.
+		const fits = (length: number) => at + length <= bodyAt && bodyAt <= data.byteLength;
+		if (!fits(2)) return undefined;
 		const count = view.getUint16(at);
 		at += 2;
 		const readString = () => {
+			if (!fits(2) || !fits(2 + view.getUint16(at))) return undefined;
 			const length = view.getUint16(at);
 			const value = text.decode(data.subarray(at + 2, at + 2 + length));
 			at += 2 + length;
@@ -190,9 +208,11 @@ export const fastStream: RedisEntryFormat = {
 		const headers: Headers = {};
 		for (let i = 0; i < count; i++) {
 			const name = readString();
-			headers[name] = readString();
+			const value = readString();
+			if (name === undefined || value === undefined) return undefined;
+			headers[name] = value;
 		}
-		const body = data.subarray(view.getUint32(MARKER.length + 6));
+		const body = data.subarray(bodyAt);
 		return { id: headers['ce-id'] ?? '', headers, body };
 	}
 };
@@ -201,11 +221,10 @@ export const fastStream: RedisEntryFormat = {
 Use it in the driver of every broker-kit service that shares these topics. A key prefix of their
 own keeps them apart from topics only broker-kit reads:
 
-<!-- snippet: integration/stands/interop/ts/frameworks.ts#framework-drivers -->
+<!-- snippet: integration/stands/interop/ts/frameworks.ts#faststream-driver -->
 
 ```ts
 const fastStreamDriver = redis({ client, prefix: 'fs', entryFormat: fastStream });
-const watermillDriver = redis({ client, prefix: 'wm', entryFormat: watermill });
 ```
 
 The FastStream subscriber gets broker-kit's headers as they are (`ce-*`, `content-type`,
@@ -221,7 +240,9 @@ group = redis_doc["operations"][f"order.placed.{GROUP}.receive"]["x-redis-group"
 
 
 # An entry whose handler failed stays pending; claim_min_idle_time (XREADGROUP ... CLAIM, Redis 8.4+)
-# reads it again once it has been pending that long. Without it, it is never delivered again.
+# reads it again once it has been pending that long. Without it, it is never delivered again. It is
+# also the lease: an entry still being handled after 5 s is claimed by the next read, so set it
+# above your slowest handler.
 @redis.subscriber(stream=StreamSub(orders, group=group, consumer="shipping-1", claim_min_idle_time=5_000))
 async def on_redis_order(order: dict, msg: RedisStreamMessage):
     # broker-kit's entryFormat puts the headers as they are: ce-*, content-type, traceparent.

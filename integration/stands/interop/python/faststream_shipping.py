@@ -16,6 +16,8 @@ import uuid
 from datetime import datetime, timezone
 from urllib.parse import quote, unquote
 
+from nats.js.api import DeliverPolicy
+
 from faststream import AckPolicy, BaseMiddleware, FastStream
 from faststream.nats import JStream, NatsBroker, NatsMessage, PullSub
 from faststream.rabbit import ExchangeType, RabbitBroker, RabbitExchange, RabbitMessage, RabbitQueue
@@ -106,13 +108,15 @@ def encode(value: str) -> str:
     return quote(value, safe="".join(chr(c) for c in range(0x21, 0x7F) if chr(c) not in '"%'))
 
 
-# A durable pull consumer of the group on broker-kit's stream, like broker-kit's own. On an error,
-# nak the message for redelivery instead of terminating it, FastStream's default.
+# A durable pull consumer of the group on broker-kit's stream, like broker-kit's own: from new
+# messages on, not the whole stream. On an error, nak the message for redelivery instead of
+# terminating it, FastStream's default.
 @nats.subscriber(
     consumer["filterSubjects"][0],
     stream=JStream(nats_doc["channels"]["order.placed"]["x-nats-stream"], declare=False),
     durable=consumer["name"],
     pull_sub=PullSub(),
+    deliver_policy=DeliverPolicy.NEW,
     ack_policy=AckPolicy.NACK_ON_ERROR,
 )
 async def on_nats_order(order: dict, msg: NatsMessage):
@@ -124,7 +128,13 @@ async def on_nats_order(order: dict, msg: NatsMessage):
     await nats.publish(
         shipment(order),
         channel["address"],
-        headers={**{f"ce-{k}": encode(v) for k, v in reply.items()}, **trace(msg.headers)},
+        # The binding's name for the content type; FastStream also sets content-type, which
+        # broker-kit reads only when the attribute is missing.
+        headers={
+            **{f"ce-{k}": encode(v) for k, v in reply.items()},
+            "ce-datacontenttype": "application/json",
+            **trace(msg.headers),
+        },
         stream=channel["x-nats-stream"],
     )
 # endregion
@@ -138,7 +148,9 @@ group = redis_doc["operations"][f"order.placed.{GROUP}.receive"]["x-redis-group"
 
 
 # An entry whose handler failed stays pending; claim_min_idle_time (XREADGROUP ... CLAIM, Redis 8.4+)
-# reads it again once it has been pending that long. Without it, it is never delivered again.
+# reads it again once it has been pending that long. Without it, it is never delivered again. It is
+# also the lease: an entry still being handled after 5 s is claimed by the next read, so set it
+# above your slowest handler.
 @redis.subscriber(stream=StreamSub(orders, group=group, consumer="shipping-1", claim_min_idle_time=5_000))
 async def on_redis_order(order: dict, msg: RedisStreamMessage):
     # broker-kit's entryFormat puts the headers as they are: ce-*, content-type, traceparent.
