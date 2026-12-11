@@ -47,12 +47,14 @@ const actions = (topic: string) =>
 assert.deepEqual(actions('email.send'), ['receive', 'send']);
 assert.deepEqual(actions('order.placed'), ['receive', 'send']);
 
-// The message: payload JSON Schema, description, content type and the CloudEvents headers.
+// The message: payload JSON Schema, description, content type, the CloudEvents headers, and the
+// one a requeued dead letter carries.
 const message = written.components.messages['email.send'];
 assert.equal(message.contentType, 'application/json');
 assert.equal(message.description, 'Send a transactional email');
 assert.deepEqual(message.payload.required.toSorted(), ['template', 'to']);
 assert.deepEqual(Object.keys(message.headers.properties).toSorted(), [
+	'bk-requeued-from',
 	'ce-id',
 	'ce-source',
 	'ce-specversion',
