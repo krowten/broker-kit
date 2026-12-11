@@ -449,6 +449,49 @@ describe('driver specifics', () => {
 		await driver.close();
 	});
 
+	test('a delayed message for several groups is stored once, only for broker-kit groups, and deleted after the last', async () => {
+		const client = await connect();
+		const encoded: string[] = [];
+		const entryFormat: RedisEntryFormat = {
+			encode: (name, message) => (encoded.push(name), twoFields.encode(name, message)),
+			decode: twoFields.decode
+		};
+		const driver = redis({ client, prefix, pollIntervalMs: 100, entryFormat });
+		const topic = topicName();
+		await driver.ensure({ topics: [{ name: topic, groups: ['a', 'b', 'c'] }] });
+		// A group of another program on the topic stream, with no private stream of broker-kit's.
+		await client.xGroupCreate(`${prefix}:{${topic}}:stream`, 'foreign', '$');
+		const sent = { ...message(topic), notBefore: Date.now() + 500 };
+		await driver.publish([sent]);
+		expect(encoded).toEqual([]);
+		const keys = async (pattern: string) => {
+			const found: string[] = [];
+			for await (const batch of client.scanIterator({ MATCH: `${prefix}:{${topic}}:${pattern}` })) {
+				found.push(...batch);
+			}
+			return found.sort();
+		};
+		expect(await keys('delayed:*')).toHaveLength(1);
+		expect(await keys('g:*:delayed')).toEqual(
+			['a', 'b', 'c'].map((g) => `${prefix}:{${topic}}:g:${g}:delayed`)
+		);
+
+		const controller = new AbortController();
+		for (const group of ['a', 'b', 'c']) {
+			const delivery = (await consume(driver, sub(topic, { group }), controller.signal).next())
+				.value!;
+			expect([delivery.id, delivery.headers, delivery.body]).toEqual([
+				sent.id,
+				sent.headers,
+				sent.body
+			]);
+			await delivery.ack();
+		}
+		expect(await keys('delayed:*')).toEqual([]);
+		controller.abort();
+		await driver.close();
+	}, 10_000);
+
 	test('an entryFormat that encodes no fields fails publish', async () => {
 		const driver = redis({
 			client: await connect(),

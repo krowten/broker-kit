@@ -15,6 +15,11 @@
   as long after each failure, up to 10 s, instead of retrying at a fixed rate. An `onError` that
   throws no longer causes an unhandled rejection, `close()` waits for lease extensions in flight,
   and a consumer stopped while it claims releases every message it held.
+- Redis: a delayed message for several groups is stored once instead of once per group, and
+  groups of other programs on the topic stream no longer get delayed sets nobody reads. With
+  `entryFormat`, a message travels to Redis once instead of in both layouts, and `encode` is no
+  longer called for delayed messages, which never reach the topic stream. Whether a message is
+  delayed is now decided by the sender's clock, as on the other drivers.
 
 ## 0.1.0
 

@@ -85,6 +85,7 @@ Every key of a topic carries the topic as a hash tag, so a topic's keys live in 
 | `<prefix>:{<topic>}:stream`            | stream     | Published messages; one consumer group per broker-kit group              |
 | `<prefix>:{<topic>}:g:<group>:stream`  | stream     | The group's private stream: retries and delayed messages that came due   |
 | `<prefix>:{<topic>}:g:<group>:delayed` | sorted set | The group's pending retries and `notBefore` messages, scored by due time |
+| `<prefix>:{<topic>}:delayed:<uuid>`    | hash       | A `notBefore` message waiting for several groups, stored once            |
 | `<prefix>:{<topic>}:dedup:<key>`       | string     | A `dedupKey` marker, expires after `dedupWindowMs`                       |
 
 An entry has the fields `id` (message id), `headers` (headers as JSON), `body` (body bytes) and, in a
@@ -202,8 +203,13 @@ is not in any pending list, so it takes no `maxInFlight` slot, survives restarts
 fire while it waits — the Kombu failure, where a retry longer than the visibility timeout runs the
 task again and again, cannot happen. `retry(0)` is a `release()`.
 
-**Delays.** A `notBefore` message is copied into the delayed set of every group that exists when it
-is published. Consumer loops move due members into the group's private stream with a script
+**Delays.** A `notBefore` message goes into the delayed set of every broker-kit group that exists
+when it is published; groups of other programs on the topic stream get nothing (see the recipes for
+[FastStream](../recipes/faststream.md) and [Watermill](../recipes/watermill.md)). For one group the
+set holds the message itself; for several, the message is stored once in a hash that each set
+refers to, and the last group to move it deletes the hash. Whether a message is delayed is decided
+by the sender's clock, like every driver's delays: one already due by the Redis clock is moved by
+the next consumer loop, within `pollIntervalMs`. Consumer loops move due members into the group's private stream with a script
 (`ZRANGE ... BYSCORE`, `XADD`, `ZREM` in one step, so nothing is lost or doubled between them) and
 block no longer than until the next due time. When no consumer of a group runs, nothing moves, and
 nothing has to.
@@ -242,8 +248,8 @@ reclaims it); `delayed` is the size of the delayed set.
   crashed stays listed in `XINFO CONSUMERS` with nothing pending once its entries were reclaimed.
 - **Disconnects.** A consumer whose connection fails ends its iteration with the error; deliveries
   it held come back after their lease.
-- **Large backlogs of delayed messages** cost memory per group: a delayed message is stored once per
-  group.
+- **Large backlogs of delayed messages** cost memory: a delayed message is stored once, plus a
+  sorted-set member per group. Retries are stored per group, since each group retries on its own.
 
 ## Persistence and replication
 
@@ -359,8 +365,8 @@ too: keys written by a standalone deployment are not where a cluster deployment 
 
 **Limits on a cluster:**
 
-- **Resharding.** The publish script writes the delayed sets of the groups it finds, keys it
-  cannot declare in advance; the script still runs because they share the declared key's slot.
+- **Resharding.** The publish script writes the delayed sets of the groups it finds and the hash of
+  a delayed message, keys it cannot declare in advance; the script still runs because they share the declared key's slot.
   While that slot is being migrated, such a write can land on the old node. Move slots while no
   delayed messages are published, or accept that some may be lost.
 - **Failover and moved slots.** A consumer reads from a connection to one primary. When its
@@ -371,13 +377,13 @@ too: keys written by a standalone deployment are not where a cluster deployment 
 
 ## Capabilities
 
-| Capability        | Value                                              | Why                                                                                                                                                     |
-| ----------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxDelayMs`      | `Infinity`                                         | Due times are sorted-set scores                                                                                                                         |
-| `lease`           | `{ kind: 'timer', maxMs: Infinity, extend: true }` | `CLAIM`'s min-idle is a 64-bit ms value; nothing in Redis expires a pending entry                                                                       |
-| `dedup`           | `{ windowMs: dedupWindowMs }`                      | `SET NX PX` marker                                                                                                                                      |
-| `confirm`         | `'accepted'`                                       | Persistence and replication are asynchronous                                                                                                            |
-| `maxMessageBytes` | 16 MiB (body plus headers JSON)                    | Redis takes up to 512 MB per value, but a large entry blocks the server while it is copied, and every delayed copy and replica buffer pays for it again |
+| Capability        | Value                                              | Why                                                                                                                                                   |
+| ----------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxDelayMs`      | `Infinity`                                         | Due times are sorted-set scores                                                                                                                       |
+| `lease`           | `{ kind: 'timer', maxMs: Infinity, extend: true }` | `CLAIM`'s min-idle is a 64-bit ms value; nothing in Redis expires a pending entry                                                                     |
+| `dedup`           | `{ windowMs: dedupWindowMs }`                      | `SET NX PX` marker                                                                                                                                    |
+| `confirm`         | `'accepted'`                                       | Persistence and replication are asynchronous                                                                                                          |
+| `maxMessageBytes` | 16 MiB (body plus headers JSON)                    | Redis takes up to 512 MB per value, but a large entry blocks the server while it is copied, and every retry copy and replica buffer pays for it again |
 
 ## Limits
 

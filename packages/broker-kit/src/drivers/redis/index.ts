@@ -7,6 +7,8 @@
  *   messages that are due), read by a consumer group of the same name;
  * - `<prefix>:{topic}:g:<group>:delayed` — the group's sorted set of retries and `notBefore`
  *   messages, scored by due time;
+ * - `<prefix>:{topic}:delayed:<uuid>` — a `notBefore` message waiting for several groups, stored
+ *   once and deleted when the last group's set has moved it;
  * - `<prefix>:{topic}:dedup:<key>` — dedup markers with a TTL.
  *
  * On a Redis Cluster a dead-letter topic's keys carry its source topic's hash tag instead,
@@ -182,7 +184,16 @@ local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local due = redis.call('ZRANGE', KEYS[1], '-inf', now, 'BYSCORE', 'LIMIT', 0, ${MOVE_BATCH})
 for _, member in ipairs(due) do
 	local e = cmsgpack.unpack(member)
-	redis.call('XADD', KEYS[2], '*', 'id', e[2] or '', 'headers', e[3] or '{}', 'body', e[4] or '', 'attempt', e[5] or 0)
+	local id, headers, body = e[2] or '', e[3] or '{}', e[4] or ''
+	-- A delayed message for several groups is stored once (see PUBLISH); the last group deletes it.
+	if e[6] then
+		local m = redis.call('HMGET', e[6], 'id', 'headers', 'body')
+		id, headers, body = m[1], m[2], m[3]
+		if redis.call('HINCRBY', e[6], 'left', -1) <= 0 then redis.call('DEL', e[6]) end
+	end
+	if id then
+		redis.call('XADD', KEYS[2], '*', 'id', id, 'headers', headers, 'body', body, 'attempt', e[5] or 0)
+	end
 	redis.call('ZREM', KEYS[1], member)
 end
 if #due == ${MOVE_BATCH} then return 0 end
@@ -192,29 +203,46 @@ return -1
 `;
 
 // One message; -1 when the topic's stream does not exist (never ensured, or lost with the server's
-// data), so the driver fails instead of dropping it. Groups are read here, atomically with the write, so the message reaches exactly
-// the groups that exist now. A message with a group (ARGV[9]) goes to that group's private stream
-// (KEYS[3]) instead, and to nothing when that group does not exist; dedup applies as usual. A
-// delayed message is copied into each group's sorted set: those keys are built from ARGV[1], which
-// carries the topic's hash tag, because the groups are only known here. A script without a shebang
-// may touch undeclared keys of the declared keys' slot on a cluster. ARGV[10] on are the fields of
-// the topic stream's entry when entryFormat encodes them; the other keys keep broker-kit's layout.
+// data), so the driver fails instead of dropping it. Groups are read here, atomically with the
+// write, so the message reaches exactly the groups that exist now. A message with a group (ARGV[9])
+// goes to that group alone, and to nothing when that group does not exist; dedup applies as usual.
+//
+// A delayed message (ARGV[4], its due time) waits in the sorted set of every broker-kit group: one
+// with a private stream, since a group of another program would never read its set. For more than
+// one group the message is stored once, in a hash the sets refer to. These keys are built from
+// ARGV[1], which carries the topic's hash tag, because the groups are only known here; a script
+// without a shebang may touch undeclared keys of the declared keys' slot on a cluster.
+//
+// ARGV[10] on are the fields of the topic stream's entry when entryFormat encodes them; then
+// ARGV[7] and ARGV[8] are empty. Every other key keeps broker-kit's layout.
 const PUBLISH = `
 if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
-local target = ARGV[9] ~= '' and KEYS[3] or nil
-if target and redis.call('EXISTS', target) == 0 then return 0 end
-local groups = redis.call('XINFO', 'GROUPS', KEYS[1])
+local groups = {}
+if ARGV[9] ~= '' then
+	if redis.call('EXISTS', KEYS[3]) == 0 then return 0 end
+	groups[1] = ARGV[9]
+else
+	for _, g in ipairs(redis.call('XINFO', 'GROUPS', KEYS[1])) do groups[#groups + 1] = g[2] end
+end
 if #groups == 0 then return 0 end
 if ARGV[2] == '1' and not redis.call('SET', KEYS[2], '1', 'NX', 'PX', ARGV[3]) then return 0 end
-local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-if target then
-	redis.call('XADD', target, '*', 'id', ARGV[6], 'headers', ARGV[7], 'body', ARGV[8], 'attempt', 0)
-elseif ARGV[4] ~= '' and tonumber(ARGV[4]) > now then
-	local member = cmsgpack.pack({ARGV[5], ARGV[6], ARGV[7], ARGV[8], 0})
+if ARGV[4] ~= '' then
+	local sets = {}
 	for _, g in ipairs(groups) do
-		redis.call('ZADD', ARGV[1] .. ':g:' .. g[2] .. ':delayed', tonumber(ARGV[4]), member)
+		local own = ARGV[1] .. ':g:' .. g
+		if redis.call('EXISTS', own .. ':stream') == 1 then sets[#sets + 1] = own .. ':delayed' end
 	end
+	local member
+	if #sets == 1 then
+		member = cmsgpack.pack({ARGV[5], ARGV[6], ARGV[7], ARGV[8], 0})
+	elseif #sets > 1 then
+		local key = ARGV[1] .. ':delayed:' .. ARGV[5]
+		redis.call('HSET', key, 'id', ARGV[6], 'headers', ARGV[7], 'body', ARGV[8], 'left', #sets)
+		member = cmsgpack.pack({ARGV[5], '', '', '', 0, key})
+	end
+	for _, set in ipairs(sets) do redis.call('ZADD', set, tonumber(ARGV[4]), member) end
+elseif ARGV[9] ~= '' then
+	redis.call('XADD', KEYS[3], '*', 'id', ARGV[6], 'headers', ARGV[7], 'body', ARGV[8], 'attempt', 0)
 elseif #ARGV > 9 then
 	redis.call('XADD', KEYS[1], '*', unpack(ARGV, 10))
 else
@@ -393,10 +421,13 @@ export function redis(options: RedisOptions): Driver {
 	const topicScript = script(TOPIC);
 	const forgetScript = script(FORGET_CONSUMER);
 
-	/** The topic stream entry's fields in entryFormat's layout; none for broker-kit's own. */
-	const entryFields = (message: OutboundMessage): Argument[] => {
-		// A message for one group goes to the group's own stream, which keeps broker-kit's layout.
-		if (!entryFormat || message.group !== undefined) return [];
+	/**
+	 * The topic stream entry's fields in entryFormat's layout; none for broker-kit's own, and none
+	 * for a message that never reaches the topic stream: one for a single group goes to that group's
+	 * stream, a delayed one to the groups' sorted sets.
+	 */
+	const entryFields = (message: OutboundMessage, delayed: boolean): Argument[] => {
+		if (!entryFormat || message.group !== undefined || delayed) return [];
 		const { id, headers, body } = message;
 		const fields = Object.entries(entryFormat.encode(message.topic, { id, headers, body }));
 		if (!fields.length) {
@@ -734,11 +765,14 @@ export function redis(options: RedisOptions): Driver {
 						`Message ${message.id} is ${size} bytes with headers, the limit is ${MAX_MESSAGE_BYTES}`
 					);
 				}
-				return { message, headers, fields: entryFields(message) };
+				// Decided by this clock, like every driver's delays. One due already by the server's clock
+				// waits in the sorted set until the next consumer loop moves it, at most pollIntervalMs.
+				const delayed = message.notBefore !== undefined && message.notBefore > Date.now();
+				return { message, headers, delayed, fields: entryFields(message, delayed) };
 			});
 			// One script per message, pipelined on the client's connection in batch order.
 			const results = await Promise.all(
-				encoded.map(({ message, headers, fields }) => {
+				encoded.map(({ message, headers, delayed, fields }) => {
 					const b = base(message.topic);
 					const stream = topicStream(b);
 					return publishScript(
@@ -751,11 +785,12 @@ export function redis(options: RedisOptions): Driver {
 							b,
 							message.dedupKey === undefined ? '0' : '1',
 							String(dedupWindowMs),
-							message.notBefore === undefined ? '' : String(Math.ceil(message.notBefore)),
+							delayed ? String(Math.ceil(message.notBefore!)) : '',
 							crypto.randomUUID(),
 							message.id,
-							headers,
-							bytes(message.body),
+							// With entryFormat's fields the message travels once, in them.
+							fields.length ? '' : headers,
+							fields.length ? '' : bytes(message.body),
 							message.group ?? '',
 							...fields
 						]
