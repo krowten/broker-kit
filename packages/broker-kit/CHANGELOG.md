@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- PostgreSQL: the SQL functions `publish` and `enqueue` check their input by the library's rules.
+  They reject header names and values `bus.enqueue` rejects, a `source`, `subject`, `id` or
+  `dedup_key` with a line break or edge spaces, an empty `dedup_key`, a `dedup_window` that is
+  not positive, a topic ending in `.dlq` and the group `dlq`. The size limit now counts headers
+  as well as the body and keeps 2 KiB for dead-letter headers, like `bus.enqueue`. Calls that
+  used to pass may now fail.
+- PostgreSQL: `NOTIFY` goes out on a channel named after the schema instead of `broker_kit`, so
+  schemas in one database no longer wake each other. Nothing changes with the default schema.
+  A message that becomes claimable a poll interval from now or later sends no `NOTIFY`.
+- PostgreSQL: while the database keeps failing, consumers and the `LISTEN` connection wait twice
+  as long after each failure, up to 10 s, instead of retrying at a fixed rate. An `onError` that
+  throws no longer causes an unhandled rejection, `close()` waits for lease extensions in flight,
+  and a consumer stopped while it claims releases every message it held.
+
 ## 0.1.0
 
 First release.

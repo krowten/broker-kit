@@ -29,7 +29,7 @@ Every export of `broker-kit/postgres` with its types is in the [API reference](.
 | ---------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pool`           | required        | A `pg.Pool`.                                                                                                                                                                                   |
 | `schema`         | `broker_kit`    | Schema that holds the tables. Created by `ensure`. Letters, digits and `_`, not starting with a digit, at most 63 characters.                                                                  |
-| `pollIntervalMs` | `1000`          | How often an idle consumer looks for work even without a notification. It is a safety net, not the main wake-up.                                                                               |
+| `pollIntervalMs` | `1000`          | How often an idle consumer looks for work even without a notification. It is a safety net, not the main wake-up. While the database keeps failing, the wait doubles up to 10 s.                |
 | `dedupWindowMs`  | 24 hours        | How long a `dedupKey` is remembered.                                                                                                                                                           |
 | `notify`         | `true`          | Wake consumers with `LISTEN/NOTIFY`. With `false` the driver neither listens nor notifies; see [below](#listennotify-and-pgbouncer).                                                           |
 | `onError`        | `console.error` | Called with errors the `LISTEN` connection and the driver's background queries recover from (a dropped connection, for example). They never reach the bus `onError`: pass your logger to both. |
@@ -205,10 +205,20 @@ What the functions guarantee:
 - **The same delivery rules** as `driver.publish`: one statement, so it is atomic; inside your
   transaction it is delivered on commit and discarded on rollback, the same as `publishIn`.
   Dedup keys share one table with the library's, per topic.
-- **Checked input.** An invalid topic or group name, SQL `NULL` data, an empty `source`, headers that
-  are not an object of strings with lowercase names, headers the function sets itself (`ce-id`,
-  `content-type`...) or ones starting with `bk-`, and bodies over 64 MiB raise an error whose
-  message starts with `broker-kit:`, and nothing is stored.
+- **Checked input, by the library's rules.** These raise an error whose message starts with
+  `broker-kit:`, and nothing is stored:
+  - an invalid topic or group name, a topic ending in `.dlq` or the group `dlq` (dead-letter
+    topics belong to the library);
+  - SQL `NULL` data, a `NULL` or empty `source`, an empty `id`, `subject` or `dedup_key`;
+  - `source`, `subject`, `id` or `dedup_key` with a line break, another control character, or
+    spaces at its start or end;
+  - headers that are not an object of string values; a header name other than lowercase letters,
+    digits, `.`, `_` and `-`; a value with a line break, a control character or spaces at its
+    edges;
+  - headers the function sets itself (`ce-id`, `content-type`...) or ones starting with `bk-`;
+  - a `dedup_window` that is `NULL` or not positive;
+  - a message over 64 MiB less 2 KiB, counting the body and every header name and value, like
+    `bus.enqueue`: the 2 KiB are kept for the headers a dead letter adds.
 - A duplicate `dedup_key` is dropped silently and the call still returns an id, as `bus.enqueue`
   does. If you changed the driver's `dedupWindowMs`, pass the same `dedup_window`.
 - `notify => false` stores the message without `NOTIFY`. Use it when the workers run with
@@ -276,11 +286,15 @@ schema of the functions.
 
 ## LISTEN/NOTIFY and PgBouncer
 
-When `notify` is true, the driver takes one connection from the pool for `LISTEN`. Every publish,
-retry, release and dead letter is followed by a `NOTIFY` whose payload is only the schema, topic and
-group (far below the 8000-byte limit); consumers of that group then claim at once. If the connection
-drops, the driver reconnects and every consumer polls immediately. Polling every `pollIntervalMs`
-covers whatever a notification missed.
+When `notify` is true, the driver takes one connection from the pool for `LISTEN`. The channel is
+the schema name (`broker_kit` by default), so drivers on different schemas of one database do not
+wake each other. A publish, retry, release or dead letter that makes a message claimable within
+`pollIntervalMs` is followed by a `NOTIFY` whose payload is only the schema, topic and group (far
+below the 8000-byte limit); consumers of that group then claim at once. A message due later needs
+none: every idle consumer polls before then and sets a timer for the earliest one. If the
+connection drops, the driver reconnects (waiting 1 s, then twice as long after each failure, up to
+10 s) and every consumer polls immediately. Polling every `pollIntervalMs` covers whatever a
+notification missed.
 
 Size the pool for it: at least one connection for `LISTEN` plus one per consumer that is claiming or
 settling at the same moment.

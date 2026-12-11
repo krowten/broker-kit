@@ -485,11 +485,22 @@ test('SQL publish and enqueue reject invalid input with a clear error and store 
 			[{ ...ok, source: '' }, /source is required/],
 			[{ ...ok, id: '' }, /must not be empty/],
 			[{ ...ok, headers: '[]' }, /headers must be a JSON object/],
-			[
-				{ ...ok, headers: '{"x-n": 1}' },
-				/header "x-n" must have a lowercase name and a string value/
-			],
+			[{ ...ok, headers: '{"x-n": 1}' }, /invalid header "x-n"/],
 			[{ ...ok, headers: '{"X-Up": "v"}' }, /header "X-Up"/],
+			[{ ...ok, headers: '{"a b": "v"}' }, /invalid header "a b"/],
+			[{ ...ok, headers: '{"x-line": "a\\nb"}' }, /invalid header "x-line"/],
+			[{ ...ok, headers: '{"x-edge": " v"}' }, /invalid header "x-edge"/],
+			[{ ...ok, type: `${topic}.g.dlq` }, /not ending in "\.dlq"/],
+			[{ ...ok, group_name: 'dlq' }, /not "dlq"/],
+			[{ ...ok, source: 'two\nlines' }, /source must be one line/],
+			[{ ...ok, subject: ' padded' }, /subject must be one line/],
+			[{ ...ok, dedup_key: '' }, /must not be empty/],
+			[{ ...ok, dedup_window: '0 seconds' }, /dedup_window must be a positive interval/],
+			[{ ...ok, dedup_window: null }, /dedup_window must be a positive interval/],
+			[
+				{ ...ok, headers: JSON.stringify({ 'x-big': 'x'.repeat(64 * 1024 * 1024 - 2048) }) },
+				/the message is \d+ bytes \(body and headers\)/
+			],
 			[{ ...ok, headers: '{"ce-type": "other"}' }, /header "ce-type" is set by the function/],
 			[{ ...ok, headers: '{"bk-requeued-from": "x"}' }, /header "bk-requeued-from" .* reserved/]
 		];
@@ -659,7 +670,7 @@ test('ensure drops the function signatures of earlier builds, so calls that leav
 		const heard: string[] = [];
 		try {
 			listener.on('notification', ({ payload }) => heard.push(payload ?? ''));
-			await listener.query('LISTEN broker_kit');
+			await listener.query(`LISTEN "${schema}"`);
 			await admin.query(
 				`SELECT "${schema}".publish('${topic}', '{}', 'test', notify => false), "${schema}".enqueue('${topic}', '{}', 'test', notify => false)`
 			);
@@ -1007,3 +1018,114 @@ test('expired dedup keys are swept in full, by a consumer as well as by a sender
 	expect(await left()).toBe(0);
 	await consumer.close();
 }, 20_000);
+
+test('a claim query that keeps failing is retried less and less often, and a success resets it', async () => {
+	const good = new Pool({ connectionString: DATABASE_URL, max: 4 });
+	pools.add(good);
+	let failing = true;
+	const claims: number[] = [];
+	const pool: PgPool = {
+		query: (text, values) => {
+			if (!text.includes('SKIP LOCKED')) return good.query(text, values);
+			claims.push(Date.now());
+			return failing ? Promise.reject(new Error('claim boom')) : good.query(text, values);
+		},
+		connect: () => good.connect()
+	};
+	const driver = postgres({ pool, schema, pollIntervalMs: 50, notify: false, onError: () => {} });
+	const [topic, group] = [`backoff.${unique()}`, `g-${unique()}`];
+	const controller = new AbortController();
+	try {
+		await driver.ensure({ topics: [{ name: topic, groups: [group] }] });
+		const next = firstOf(driver, subscriptionOf(topic, group), controller.signal);
+		await sleep(1600);
+		// 50, 100, 200, 400, 800 ms: six attempts, where a fixed interval would make about 30.
+		expect(claims.length).toBeGreaterThanOrEqual(5);
+		expect(claims.length).toBeLessThanOrEqual(7);
+		failing = false;
+		const sent = message(topic);
+		await driver.publish([sent]);
+		expect((await next).value?.id).toBe(sent.id);
+	} finally {
+		controller.abort();
+		await driver.close();
+		await endPool(good);
+	}
+});
+
+test('an onError that throws does not become an unhandled rejection', async () => {
+	const good = new Pool({ connectionString: DATABASE_URL, max: 4 });
+	pools.add(good);
+	let failures = 1;
+	const pool: PgPool = {
+		query: (text, values) =>
+			failures > 0 && text.includes('SKIP LOCKED')
+				? (failures--, Promise.reject(new Error('claim boom')))
+				: good.query(text, values),
+		connect: () => good.connect()
+	};
+	const unhandled: unknown[] = [];
+	const onUnhandled = (reason: unknown) => unhandled.push(reason);
+	process.on('unhandledRejection', onUnhandled);
+	const driver = postgres({
+		pool,
+		schema,
+		pollIntervalMs: 50,
+		onError: () => {
+			throw new Error('logger down');
+		}
+	});
+	const [topic, group] = [`throwing.${unique()}`, `g-${unique()}`];
+	const controller = new AbortController();
+	const logged = console.error;
+	console.error = () => {};
+	try {
+		await driver.ensure({ topics: [{ name: topic, groups: [group] }] });
+		const sent = message(topic);
+		await driver.publish([sent]);
+		expect((await firstOf(driver, subscriptionOf(topic, group), controller.signal)).value?.id).toBe(
+			sent.id
+		);
+		await sleep(50);
+		expect(unhandled).toEqual([]);
+	} finally {
+		console.error = logged;
+		process.off('unhandledRejection', onUnhandled);
+		controller.abort();
+		await driver.close();
+		await endPool(good);
+	}
+});
+
+test('NOTIFY goes out on the schema channel, and only for rows due before the next poll', async () => {
+	const driver = createDriver({ pollIntervalMs: 1000 });
+	const [topic, group] = [`quiet.${unique()}`, `g-${unique()}`];
+	const listener = await admin.connect();
+	const heard: string[] = [];
+	const controller = new AbortController();
+	try {
+		listener.on('notification', ({ channel, payload }) => heard.push(`${channel} ${payload}`));
+		await listener.query(`LISTEN "${schema}"`);
+		await driver.ensure({ topics: [{ name: topic, groups: [group] }] });
+		const expected = `${schema} ${schema}:${topic}/${group}`;
+
+		await driver.publish([message(topic, { notBefore: Date.now() + 60_000 })]);
+		await driver.publish([message(topic)]);
+		await sleep(200);
+		expect(heard).toEqual([expected]);
+
+		heard.length = 0;
+		const iterator = driver
+			.consume(subscriptionOf(topic, group), controller.signal)
+			[Symbol.asyncIterator]();
+		const first = (await iterator.next()).value!;
+		await first.retry(60_000);
+		await sleep(200);
+		expect(heard).toEqual([]);
+	} finally {
+		controller.abort();
+		await listener.query('UNLISTEN *');
+		listener.release();
+		await driver.close();
+	}
+});

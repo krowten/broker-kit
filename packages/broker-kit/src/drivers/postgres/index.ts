@@ -86,13 +86,19 @@ const SWEEP_BATCH = 1000;
 const UNDEFINED_TABLE = '42P01';
 const UNDEFINED_FUNCTION = '42883';
 const UNDEFINED_SCHEMA = '3F000';
-const CHANNEL = 'broker_kit';
+/** Longest wait between attempts while the database keeps failing: a poll, a LISTEN reconnect. */
+const MAX_RETRY_WAIT_MS = 10_000;
+/** Room a message leaves for the dead-letter headers, as the core keeps it (core/bus.ts). */
+const DEAD_LETTER_HEADROOM = 2048;
 
 // No `$`, legal in PostgreSQL names: the schema is written inside the `$fn$` quotes of the functions.
 const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 // The rules of assertName (driver.ts) and the core's job group, repeated for the SQL functions.
 const TOPIC_NAME = '^[a-z0-9][a-z0-9._-]{0,99}$';
 const GROUP_NAME = '^[a-z0-9][a-z0-9_-]{0,99}$';
+// The rules of assertHeaders and assertText (message.ts). PostgreSQL text cannot hold \x00.
+const HEADER_NAME = '^[a-z0-9][a-z0-9._-]*$';
+const UNSAFE_VALUE = '[\\x01-\\x08\\x0a-\\x1f\\x7f]|^\\s|\\s$';
 const JOB_GROUP = 'default';
 const quote = (identifier: string) => `"${identifier}"`;
 
@@ -155,26 +161,29 @@ BEGIN
 	)
 	SELECT array_agg(DISTINCT topic || '/' || grp) INTO keys FROM ins;
 	IF p_notify THEN
-		PERFORM pg_notify('${CHANNEL}', '${schema}:' || k) FROM unnest(keys) AS k;
+		PERFORM pg_notify('${schema}', '${schema}:' || k) FROM unnest(keys) AS k;
 	END IF;
 	RETURN keys;
 END`;
 
 	// Builds the same envelope as the core's envelopeHeaders(), with the same UUIDv7 and ms-precision
 	// ce-time. uuidv7() is PostgreSQL 18 only, so the id is a v4 with the time stamped over it.
+	const limit = MAX_MESSAGE_BYTES - DEAD_LETTER_HEADROOM;
 	const publish = `
 DECLARE
 	t timestamptz := date_trunc('milliseconds', clock_timestamp());
 	ms bigint := floor(extract(epoch FROM t) * 1000);
 	body bytea;
+	envelope jsonb;
+	size bigint;
 	bad text;
 BEGIN
-	IF type IS NULL OR type !~ '${TOPIC_NAME}' THEN
-		RAISE EXCEPTION 'broker-kit: invalid type "%": use lowercase letters, digits, ".", "_" and "-", at most 100 characters', type
+	IF type IS NULL OR type !~ '${TOPIC_NAME}' OR type LIKE '%.${DEAD_LETTER_GROUP}' THEN
+		RAISE EXCEPTION 'broker-kit: invalid type "%": use lowercase letters, digits, ".", "_" and "-", at most 100 characters, not ending in ".${DEAD_LETTER_GROUP}"', type
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
-	IF group_name IS NOT NULL AND group_name !~ '${GROUP_NAME}' THEN
-		RAISE EXCEPTION 'broker-kit: invalid group_name "%": use lowercase letters, digits, "_" and "-", at most 100 characters', group_name
+	IF group_name IS NOT NULL AND (group_name !~ '${GROUP_NAME}' OR group_name = '${DEAD_LETTER_GROUP}') THEN
+		RAISE EXCEPTION 'broker-kit: invalid group_name "%": use lowercase letters, digits, "_" and "-", at most 100 characters, not "${DEAD_LETTER_GROUP}"', group_name
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
 	IF data IS NULL THEN
@@ -185,8 +194,18 @@ BEGIN
 		RAISE EXCEPTION 'broker-kit: source is required (CloudEvents ce-source)'
 			USING ERRCODE = 'null_value_not_allowed';
 	END IF;
-	IF id = '' OR subject = '' THEN
-		RAISE EXCEPTION 'broker-kit: id and subject must not be empty strings; pass NULL to leave them out'
+	IF id = '' OR subject = '' OR dedup_key = '' THEN
+		RAISE EXCEPTION 'broker-kit: id, subject and dedup_key must not be empty strings; pass NULL to leave them out'
+			USING ERRCODE = 'invalid_parameter_value';
+	END IF;
+	SELECT v.name INTO bad FROM (VALUES ('source', source), ('subject', subject), ('id', id), ('dedup_key', dedup_key)) AS v(name, value)
+	WHERE v.value ~ '${UNSAFE_VALUE}' LIMIT 1;
+	IF bad IS NOT NULL THEN
+		RAISE EXCEPTION 'broker-kit: % must be one line, without control characters and without spaces at its start or end', bad
+			USING ERRCODE = 'invalid_parameter_value';
+	END IF;
+	IF dedup_window IS NULL OR dedup_window <= interval '0' THEN
+		RAISE EXCEPTION 'broker-kit: dedup_window must be a positive interval'
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
 	IF headers IS NULL OR jsonb_typeof(headers) <> 'object' THEN
@@ -194,9 +213,9 @@ BEGIN
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
 	SELECT h.key INTO bad FROM jsonb_each(headers) AS h
-	WHERE jsonb_typeof(h.value) <> 'string' OR h.key <> lower(h.key) OR h.key = '' LIMIT 1;
+	WHERE h.key !~ '${HEADER_NAME}' OR jsonb_typeof(h.value) <> 'string' OR h.value #>> '{}' ~ '${UNSAFE_VALUE}' LIMIT 1;
 	IF bad IS NOT NULL THEN
-		RAISE EXCEPTION 'broker-kit: header "%" must have a lowercase name and a string value', bad
+		RAISE EXCEPTION 'broker-kit: invalid header "%": use a name of lowercase letters, digits, ".", "_" and "-", and a string value on one line without control characters or spaces at its edges', bad
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
 	SELECT h.key INTO bad FROM jsonb_object_keys(headers) AS h(key)
@@ -207,23 +226,27 @@ BEGIN
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
 	body := convert_to(data::text, 'UTF8');
-	IF octet_length(body) > ${MAX_MESSAGE_BYTES} THEN
-		RAISE EXCEPTION 'broker-kit: the body is % bytes, the limit is ${MAX_MESSAGE_BYTES}', octet_length(body)
-			USING ERRCODE = 'program_limit_exceeded';
-	END IF;
 	id := COALESCE(id, encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid())
 		PLACING substring(int8send(ms) FROM 3) FROM 1 FOR 6), 52, 1), 53, 1), 'hex')::uuid::text);
+	envelope := headers || jsonb_strip_nulls(jsonb_build_object(
+		'ce-specversion', '1.0',
+		'ce-id', id,
+		'ce-source', source,
+		'ce-type', type,
+		'ce-time', to_char(t AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+		'ce-subject', subject,
+		'content-type', 'application/json'));
+	-- Counted like the core's messageSize: body plus header names and values.
+	SELECT octet_length(body) + COALESCE(sum(octet_length(h.key) + octet_length(h.value)), 0) INTO size
+	FROM jsonb_each_text(envelope) AS h;
+	IF size > ${limit} THEN
+		RAISE EXCEPTION 'broker-kit: the message is % bytes (body and headers), over ${limit}: the limit is ${MAX_MESSAGE_BYTES}, less 2 KiB kept for dead-letter headers', size
+			USING ERRCODE = 'program_limit_exceeded';
+	END IF;
 	PERFORM ${s}._publish(
 		ARRAY[type],
 		ARRAY[id],
-		ARRAY[(headers || jsonb_strip_nulls(jsonb_build_object(
-			'ce-specversion', '1.0',
-			'ce-id', id,
-			'ce-source', source,
-			'ce-type', type,
-			'ce-time', to_char(t AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-			'ce-subject', subject,
-			'content-type', 'application/json')))::text],
+		ARRAY[envelope::text],
 		ARRAY[encode(body, 'hex')],
 		ARRAY[extract(epoch FROM run_at)::float8 * 1000],
 		ARRAY[dedup_key],
@@ -331,7 +354,9 @@ function sql(schema: string) {
 			SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT DO NOTHING`,
 		hasGroup: `SELECT 1 FROM ${s}.groups WHERE topic = $1 AND grp = $2`,
 		publish: `SELECT ${s}._publish($1::text[], $2::text[], $3::text[], $4::text[], $5::float8[], $6::text[], $7::float8, $8::text[], $9::boolean) AS keys`,
-		notify: `SELECT pg_notify('${CHANNEL}', $1 || ':' || k) FROM unnest($2::text[]) AS k`,
+		// The channel is the schema name, so schemas in one database do not hear each other.
+		notify: `SELECT pg_notify($1, $1 || ':' || k) FROM unnest($2::text[]) AS k`,
+		listen: `LISTEN ${s}`,
 		sweepDedup: `
 			WITH gone AS (
 				DELETE FROM ${s}.dedup WHERE ctid IN (
@@ -520,8 +545,27 @@ export function postgres(options: PostgresOptions): Driver {
 		pollIntervalMs = 1000,
 		dedupWindowMs = DAY_MS,
 		notify = true,
-		onError = (error: unknown) => console.error(error)
+		onError: reportError = (error: unknown) => console.error(error)
 	} = options;
+	// Runs from background promises: a handler that throws must not become an unhandled rejection.
+	const onError = (error: unknown) => {
+		try {
+			reportError(error);
+		} catch (thrown) {
+			console.error(thrown);
+		}
+	};
+	/** Wait before the next attempt after `failures` failures in a row: doubles, up to a ceiling. */
+	const retryWait = (baseMs: number, failures: number) =>
+		Math.min(baseMs * 2 ** (failures - 1), Math.max(baseMs, MAX_RETRY_WAIT_MS));
+	/** Sleeps `ms`, or less when `stop` settles first; leaves no timer behind. */
+	const sleep = (ms: number, stop: Promise<unknown>) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		return Promise.race([
+			new Promise((resolve) => (timer = setTimeout(resolve, ms))),
+			stop
+		]).finally(() => clearTimeout(timer));
+	};
 	assertSchema(schema);
 	assertDurationOption('pollIntervalMs', pollIntervalMs);
 	assertDurationOption('dedupWindowMs', dedupWindowMs);
@@ -613,6 +657,11 @@ export function postgres(options: PostgresOptions): Driver {
 	};
 	const notifyRows = ({ rows }: { rows: Row[] }) =>
 		notifyGroups((rows[0]?.keys as string[] | null) ?? []);
+	/**
+	 * Rows that become claimable a poll interval from now or later need no wake-up: every idle
+	 * consumer polls before then and times its next look by the earliest `visible_at`.
+	 */
+	const dueSoon = (delayMs: number) => delayMs < pollIntervalMs;
 
 	// --- LISTEN connection -------------------------------------------------------------------
 
@@ -633,6 +682,7 @@ export function postgres(options: PostgresOptions): Driver {
 		listening = new Promise<void>((resolve) => (ready = resolve));
 		const stopped = new Promise<void>((resolve) => (stopListening = resolve));
 		listenLoop = (async () => {
+			let failures = 0;
 			while (!closed) {
 				let client: PgClient | undefined;
 				try {
@@ -642,20 +692,20 @@ export function postgres(options: PostgresOptions): Driver {
 						client!.on('end', () => resolve(new Error('The LISTEN connection ended')));
 					});
 					client.on('notification', onNotification);
-					await client.query(`LISTEN ${CHANNEL}`);
+					await client.query(statements.listen);
+					failures = 0;
 					ready();
 					// Notifications sent while the connection was down are gone: let every consumer look.
 					for (const wake of allWakers) wake();
 					const reason = await Promise.race([lost, stopped]);
 					if (reason !== undefined && !closed) onError(reason);
 				} catch (error) {
-					onError(error);
+					if (!closed) onError(error);
 				} finally {
 					ready();
 					client?.release(true);
 				}
-				if (!closed)
-					await Promise.race([new Promise((resolve) => setTimeout(resolve, 1000)), stopped]);
+				if (!closed) await sleep(retryWait(1000, ++failures), stopped);
 			}
 			// Closed before it ever listened: the consumers waiting for it go on and see the close.
 			ready();
@@ -763,7 +813,8 @@ export function postgres(options: PostgresOptions): Driver {
 			const unsettled = [...held].filter((h) => !h.settled);
 			for (const h of unsettled) h.settled = true;
 			held.clear();
-			if (unsettled.length) releasing = releaseHeld(unsettled);
+			if (unsettled.length)
+				releasing = Promise.all([releasing, releaseHeld(unsettled)]).then(() => {});
 			wake();
 		};
 
@@ -791,7 +842,9 @@ export function postgres(options: PostgresOptions): Driver {
 				ack: () => settle(() => pool.query(statements.ack, [h.seq, h.attempt])),
 				retry: (delayMs) =>
 					settle(() =>
-						pool.query(statements.retry, [h.seq, h.attempt, Math.max(0, delayMs)]).then(notifyRows)
+						pool
+							.query(statements.retry, [h.seq, h.attempt, Math.max(0, delayMs)])
+							.then((result) => dueSoon(delayMs) && notifyRows(result))
 					),
 				deadLetter: (headers) =>
 					settle(() =>
@@ -808,12 +861,13 @@ export function postgres(options: PostgresOptions): Driver {
 					settle(() => pool.query(statements.release, [[h.seq], [h.attempt]]).then(notifyRows)),
 				extend: async () => {
 					if (h.settled || closed) return;
-					await pool.query(statements.extend, [h.seq, h.attempt, sub.leaseMs]);
+					await track(pool.query(statements.extend, [h.seq, h.attempt, sub.leaseMs]));
 				}
 			};
 		};
 
 		signal.addEventListener('abort', onAbort, { once: true });
+		let failures = 0;
 		try {
 			while (!signal.aborted && !closed) {
 				dirty = false;
@@ -828,6 +882,7 @@ export function postgres(options: PostgresOptions): Driver {
 							Math.min(free, CLAIM_BATCH),
 							sub.leaseMs
 						]);
+						failures = 0;
 						const claimed = rows
 							.sort((a, b) => (BigInt(a.seq as string) < BigInt(b.seq as string) ? -1 : 1))
 							.map((row) => ({
@@ -850,13 +905,17 @@ export function postgres(options: PostgresOptions): Driver {
 						// Ending the iteration makes the bus reconnect, which runs ensure again.
 						if (forgetIfGone(error)) throw error;
 						onError(error);
+						// A failing database is not polled harder; the LISTEN reconnect wakes everyone.
+						waitMs = retryWait(pollIntervalMs, ++failures);
 					}
 				}
 				if (!dirty) await nap(waitMs);
 			}
 		} finally {
 			signal.removeEventListener('abort', onAbort);
-			wakers.get(key)?.delete(wake);
+			const group = wakers.get(key);
+			group?.delete(wake);
+			if (group?.size === 0) wakers.delete(key);
 			allWakers.delete(wake);
 			await releasing;
 		}
@@ -926,7 +985,8 @@ export function postgres(options: PostgresOptions): Driver {
 					client.release(failed);
 				}
 			}
-			notifyGroups(keys);
+			const now = Date.now();
+			if (messages.some((m) => dueSoon((m.notBefore ?? now) - now))) notifyGroups(keys);
 			if (messages.some((m) => m.dedupKey !== undefined)) sweepDedup();
 		},
 
