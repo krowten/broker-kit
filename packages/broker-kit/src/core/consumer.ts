@@ -18,7 +18,10 @@ export type ConsumerOptions = {
 	maxAttempts?: number;
 	/** Delay before a retry. Default: exponential, 1 s base, factor 2, 5 min cap, full jitter. */
 	backoff?: Backoff;
-	/** Handler timeout, ms: aborts `ctx.signal` and counts as a failure. Default 30 000. */
+	/**
+	 * Time for one delivery, ms: an async schema, consume middleware and the handler together.
+	 * Running out aborts `ctx.signal` and counts as a failure. Default 30 000.
+	 */
 	timeoutMs?: number;
 	/**
 	 * How long the broker waits for a settle before redelivering, ms. Default `timeoutMs + 30 000`,
@@ -140,7 +143,7 @@ export async function runWithTimeout(
 	shutdown: AbortSignal,
 	timeoutMs: number
 ): Promise<void> {
-	// Shutdown began while middleware ran: the handler does not start.
+	// Shutdown began before the delivery was handled: nothing starts.
 	if (shutdown.aborted) throw shutdown.reason;
 	const timeout = new AbortController();
 	const signal = AbortSignal.any([shutdown, timeout.signal]);

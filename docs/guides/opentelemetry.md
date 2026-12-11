@@ -166,4 +166,7 @@ const bus = createBus({ driver, middleware: [logging, tenant] });
   fails the send with a `TypeError` naming the header, and nothing is published.
 - `consume(ctx, next)` gets the `contract`, the decoded `message` (envelope, headers and the
   validated `payload`), the delivery `attempt` and the `group`. It runs inside the `process`
-  span, for valid messages only. Throwing counts as a handler failure.
+  span, for valid messages only. Throwing counts as a handler failure. Not calling `next` skips the
+  handler, and the message is acknowledged as handled: throw instead to have it retried or
+  dead-lettered. The consumer's `timeoutMs` covers the middleware too: one still running when it
+  runs out is left behind, and the attempt fails with `HandlerTimeoutError`.

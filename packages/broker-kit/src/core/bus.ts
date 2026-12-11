@@ -584,15 +584,20 @@ export function createBus(options: BusOptions): Bus {
 				'max-attempts'
 			);
 		} else {
-			let message: DecodedMessage | undefined;
-			let payload: unknown;
-			try {
-				message = decode(delivery.headers, delivery.body);
-				payload = await validate(contract.topic, contract.schema, message.data);
-			} catch (cause) {
-				failWith(cause, 'invalid-message');
-			}
-			if (message && !failed) {
+			// Set only by a decode or validation that finished in time; a late one changes nothing.
+			let invalid: { cause: unknown } | undefined;
+			// timeoutMs bounds everything a delivery waits for: an async schema and consume middleware
+			// as well as the handler. A step that hangs is left behind, and its slot freed.
+			const handle = async (signal: AbortSignal) => {
+				let message: DecodedMessage;
+				let payload: unknown;
+				try {
+					message = decode(delivery.headers, delivery.body);
+					payload = await validate(contract.topic, contract.schema, message.data);
+				} catch (cause) {
+					if (!signal.aborted) invalid = { cause };
+					return;
+				}
 				const { data: _, headers, ...event } = message;
 				const ctx: ConsumeContext = {
 					contract,
@@ -600,31 +605,35 @@ export function createBus(options: BusOptions): Bus {
 					attempt,
 					group
 				};
-				const run = (signal: AbortSignal) =>
-					handler(payload, {
-						id: delivery.id,
-						attempt,
-						maxAttempts: o.maxAttempts,
-						headers,
-						event,
-						signal
-					});
-				try {
-					await context.with(span.context, () =>
-						compose(consumeSteps, ctx, () => runWithTimeout(run, shutdown, o.timeoutMs))
-					);
-				} catch (cause) {
-					failWith(
-						cause,
-						shutdown.aborted
-							? undefined
-							: cause instanceof NonRetryableError
-								? 'non-retryable'
-								: attempt >= o.maxAttempts
-									? 'max-attempts'
-									: undefined
-					);
-				}
+				await context.with(span.context, () =>
+					compose(consumeSteps, ctx, async () => {
+						// Shutdown began, or the time ran out, while middleware ran: the handler does not start.
+						if (signal.aborted) throw signal.reason;
+						await handler(payload, {
+							id: delivery.id,
+							attempt,
+							maxAttempts: o.maxAttempts,
+							headers,
+							event,
+							signal
+						});
+					})
+				);
+			};
+			try {
+				await runWithTimeout(handle, shutdown, o.timeoutMs);
+				if (invalid) failWith(invalid.cause, 'invalid-message');
+			} catch (cause) {
+				failWith(
+					cause,
+					shutdown.aborted
+						? undefined
+						: cause instanceof NonRetryableError
+							? 'non-retryable'
+							: attempt >= o.maxAttempts
+								? 'max-attempts'
+								: undefined
+				);
 			}
 		}
 

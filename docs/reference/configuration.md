@@ -52,7 +52,7 @@ The last argument of each:
 | `concurrency` | `1`                                          | Handlers running at once in this consumer.                                                                                                    |
 | `maxAttempts` | `5`                                          | Deliveries per message, the first one included, before it is dead-lettered.                                                                   |
 | `backoff`     | exponential, 1 s base, ×2, 5 min cap, jitter | Delay before a retry: `{ baseMs, factor, maxMs, jitter }` or `(attempt) => ms`. See [Backoff](../guides/retries-and-dead-letters.md#backoff). |
-| `timeoutMs`   | `30_000`                                     | Handler timeout: aborts `ctx.signal`, the attempt counts as failed.                                                                           |
+| `timeoutMs`   | `30_000`                                     | Time for one delivery, from schema validation through consume middleware to the handler: aborts `ctx.signal`, the attempt counts as failed.   |
 | `leaseMs`     | `timeoutMs + 30_000`, at most `lease.maxMs`  | How long the broker waits for a settle before giving the message to another consumer.                                                         |
 
 How these interact with each broker (lease extension, the longest lease, consumer timeouts) is in

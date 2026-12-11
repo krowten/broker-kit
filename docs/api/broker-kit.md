@@ -1212,7 +1212,8 @@ Deliveries per message, the first one included, before it is dead-lettered. Defa
 timeoutMs?: number;
 ```
 
-Handler timeout, ms: aborts `ctx.signal` and counts as a failure. Default 30 000.
+Time for one delivery, ms: an async schema, consume middleware and the handler together.
+Running out aborts `ctx.signal` and counts as a failure. Default 30 000.
 
 ***
 

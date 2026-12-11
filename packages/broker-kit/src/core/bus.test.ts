@@ -262,6 +262,42 @@ describe('retries and dead letters', () => {
 		expect(letters[0]!.error).toContain('timed out after 30 ms');
 	});
 
+	test('timeoutMs also bounds a consume middleware and an async schema that never finish', async () => {
+		const hang = new Promise<never>(() => {});
+		const stuck = bus({ middleware: [{ consume: () => hang }] });
+		const handled: unknown[] = [];
+		stuck.work(sendEmail, (p) => void handled.push(p), { ...quick, maxAttempts: 1, timeoutMs: 30 });
+		const stuckLetters = deadLetters(stuck, sendEmail);
+		await stuck.enqueue(sendEmail, { to: 'a@example.com' });
+		await until(() => stuckLetters.length === 1);
+		expect(stuckLetters[0]).toMatchObject({ reason: 'max-attempts' });
+		expect(stuckLetters[0]!.error).toContain('timed out after 30 ms');
+		expect(handled).toEqual([]);
+
+		// Hangs only once the message is sent: the sender validates with the same schema.
+		let hanging = false;
+		const slowJob = defineJob({
+			name: 'email.slow-schema',
+			schema: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate: (value: unknown) => (hanging ? hang : { value })
+				}
+			}
+		});
+		const slow = bus();
+		await slow.enqueue(slowJob, {});
+		hanging = true;
+		const ran: unknown[] = [];
+		slow.work(slowJob, (p) => void ran.push(p), { ...quick, maxAttempts: 2, timeoutMs: 30 });
+		const slowLetters = deadLetters(slow, slowJob);
+		await until(() => slowLetters.length === 1);
+		// Retried like any timeout, not dead-lettered at once as an invalid message.
+		expect(slowLetters[0]).toMatchObject({ reason: 'max-attempts', attempts: 2 });
+		expect(ran).toEqual([]);
+	});
+
 	test('dead letters can be requeued to the job topic', async () => {
 		const b = bus();
 		const seen: Array<{ attempt: number; headers: Record<string, string> }> = [];
