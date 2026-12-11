@@ -113,6 +113,50 @@ describe('generateAsyncApi', () => {
 		).toThrow(/order\.placed.*missing from `contracts`/);
 	});
 
+	test('refuses two contracts on one topic, and groups no driver could create', () => {
+		const info = { title: 'Shop', version: '1.0.0' };
+		const again = defineEvent({ type: 'order.placed', schema: z.object({}) });
+		expect(() => generateAsyncApi({ info, contracts: [orderPlaced, again] })).toThrow(
+			/topic "order\.placed" is listed more than once/
+		);
+		for (const [group, error] of [
+			['Bad.Group', /Invalid group name/],
+			['dlq', /"dlq" is the group of dead-letter topics/]
+		] as const) {
+			expect(() =>
+				generateAsyncApi({
+					info,
+					contracts: [orderPlaced],
+					consumes: [{ contract: orderPlaced, group }]
+				})
+			).toThrow(error);
+		}
+	});
+
+	test('dead-letter channels require their own headers, not the ones an invalid message lacked', () => {
+		const headers = (build() as any).components.messages['order.placed.billing.dlq'].headers;
+		expect(headers.required).not.toContain('ce-id');
+		expect(headers.required).toContain('bk-dead-letter-reason');
+		expect(headers.properties).toHaveProperty('bk-requeued-from');
+	});
+
+	test('writes a date as JSON does, and names a cycle instead of overflowing the stack', () => {
+		const at = new Date('2026-12-11T00:00:00.000Z');
+		const doc = generateAsyncApi({
+			info: { title: 'Shop', version: '1.0.0' },
+			contracts: [{ contract: legacy, jsonSchema: { type: 'string', default: at } }]
+		}) as any;
+		expect(doc.components.messages['legacy.thing'].payload.default).toBe(at.toJSON());
+		const cyclic: Record<string, unknown> = { type: 'object' };
+		cyclic.self = cyclic;
+		expect(() =>
+			generateAsyncApi({
+				info: { title: 'Shop', version: '1.0.0' },
+				contracts: [{ contract: legacy, jsonSchema: cyclic }]
+			})
+		).toThrow(/cycle/);
+	});
+
 	test('consumes rejects a job, which has one fixed group', () => {
 		expect(() =>
 			generateAsyncApi({

@@ -10,7 +10,7 @@ import type { Contract } from '../contract.ts';
 import type { ChannelDescription, Driver } from '../driver.ts';
 
 import { JOB_GROUP } from '../core/bus.ts';
-import { DEAD_LETTER_GROUP, deadLetterTopic } from '../driver.ts';
+import { assertName, DEAD_LETTER_GROUP, deadLetterTopic } from '../driver.ts';
 import { LIBRARY_HEADERS } from '../message.ts';
 
 type JsonSchema = Record<string, unknown>;
@@ -75,7 +75,10 @@ const CLOUD_EVENTS_HEADERS = (topic: string): JsonSchema => ({
 		'ce-subject': string({ description: 'What the message is about.' }),
 		'content-type': string({ const: 'application/json' }),
 		traceparent: string({ description: 'W3C Trace Context.' }),
-		tracestate: string({ description: 'W3C Trace Context vendor data.' })
+		tracestate: string({ description: 'W3C Trace Context vendor data.' }),
+		[LIBRARY_HEADERS.requeuedFrom]: string({
+			description: 'On a dead letter sent back by requeue: the ce-id of the dead letter.'
+		})
 	}
 });
 
@@ -108,14 +111,19 @@ function payloadSchema(contract: Contract, override: JsonSchema | undefined): Js
 }
 
 /** Recursively sorts object keys so the same input always serialises to the same text. */
-function sortKeys(value: unknown): Json {
-	if (Array.isArray(value)) return value.map(sortKeys);
+function sortKeys(value: unknown, parents: object[] = []): Json {
+	// What JSON.stringify would write for a date, not the {} of its own (empty) keys.
+	if (value instanceof Date) return value.toJSON();
 	if (value && typeof value === 'object') {
+		// A cycle in a jsonSchema or info passed in: a clear error instead of a stack overflow.
+		if (parents.includes(value)) throw new TypeError('The document would contain a cycle');
+		const inside = [...parents, value];
+		if (Array.isArray(value)) return value.map((item) => sortKeys(item, inside));
 		return Object.fromEntries(
 			Object.entries(value)
 				.filter(([, v]) => v !== undefined)
 				.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-				.map(([k, v]) => [k, sortKeys(v)])
+				.map(([k, v]) => [k, sortKeys(v, inside)])
 		);
 	}
 	return value as Json;
@@ -159,6 +167,7 @@ export function generateAsyncApi(
 
 async function withDriver(options: AsyncApiDriverOptions): Promise<AsyncApiDocument> {
 	const { driver, servers, ...rest } = options;
+	check(rest);
 	if (!driver.describe) {
 		throw new TypeError(
 			`The ${driver.name} driver does not describe its broker names (it has no \`describe\`)`
@@ -191,6 +200,33 @@ async function withDriver(options: AsyncApiDriverOptions): Promise<AsyncApiDocum
 	);
 }
 
+/** Throws on what would make a wrong document, before anything is built or described. */
+function check({ contracts, consumes = [] }: Omit<AsyncApiOptions, 'info' | 'servers'>) {
+	const topics = new Set<string>();
+	for (const { contract } of entriesOf(contracts)) {
+		// A second contract on a topic would silently replace the first one's channel and message.
+		if (topics.has(contract.topic)) {
+			throw new TypeError(`contracts: topic "${contract.topic}" is listed more than once`);
+		}
+		topics.add(contract.topic);
+	}
+	const known = new Set(entriesOf(contracts).map((e) => e.contract));
+	for (const { contract, group } of consumes) {
+		if (!known.has(contract)) {
+			throw new TypeError(`consumes: "${nameOf(contract)}" is missing from \`contracts\``);
+		}
+		if (contract.kind === 'job') {
+			throw new TypeError(`consumes: "${nameOf(contract)}" is a job; jobs have one fixed group`);
+		}
+		assertName('group', group);
+		if (group === DEAD_LETTER_GROUP) {
+			throw new TypeError(
+				`consumes: "${DEAD_LETTER_GROUP}" is the group of dead-letter topics, not one of "${nameOf(contract)}"`
+			);
+		}
+	}
+}
+
 const entriesOf = (contracts: AsyncApiOptions['contracts']) =>
 	contracts.map((c) => ('contract' in c ? c : { contract: c }) as ContractEntry);
 
@@ -219,12 +255,12 @@ function build(
 	describe: (topic: string, group?: string) => ChannelDescription | undefined = () => undefined
 ): AsyncApiDocument {
 	const { info, contracts, consumes = [], servers } = options;
+	check(options);
 	const channels: Record<string, unknown> = {};
 	const messages: Record<string, unknown> = {};
 	const operations: Record<string, unknown> = {};
 
 	const entries = entriesOf(contracts);
-	const known = new Set(entries.map((e) => e.contract));
 
 	for (const { contract, jsonSchema } of entries) {
 		const { topic, description } = contract;
@@ -267,8 +303,9 @@ function build(
 						...(headers.properties as JsonSchema),
 						...DEAD_LETTER_HEADERS
 					},
+					// Not the CloudEvents attributes: a letter with reason invalid-message is often there
+					// because it lacked them.
 					required: [
-						...(headers.required as string[]),
 						LIBRARY_HEADERS.deadLetterReason,
 						LIBRARY_HEADERS.deadLetterError,
 						LIBRARY_HEADERS.deadLetterAttempts,
@@ -276,17 +313,8 @@ function build(
 						LIBRARY_HEADERS.deadLetterAt
 					]
 				},
-				description: `Dead letters of "${topic}" from group "${group}", read by group "${DEAD_LETTER_GROUP}".`
+				description: `Dead letters of "${topic}" from group "${group}", read by group "${DEAD_LETTER_GROUP}". A letter with reason invalid-message holds the headers and body as they were received, which may match neither schema.`
 			});
-		}
-	}
-
-	for (const { contract, group } of consumes) {
-		if (!known.has(contract)) {
-			throw new TypeError(`consumes: "${nameOf(contract)}" is missing from \`contracts\``);
-		}
-		if (contract.kind === 'job') {
-			throw new TypeError(`consumes: "${nameOf(contract)}" is a job; jobs have one fixed group`);
 		}
 	}
 

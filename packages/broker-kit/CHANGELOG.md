@@ -23,6 +23,11 @@
 - `timeoutMs` now bounds the whole delivery: an async schema and consume middleware as well as
   the handler. One that never finished used to hold its slot and extend its lease for good. A
   schema that runs out of time is retried like a slow handler, not dead-lettered as invalid.
+- AsyncAPI: two contracts on one topic, a group name that breaks the naming rules and the group
+  `dlq` in `consumes` now throw a `TypeError` instead of producing a wrong document, also without
+  a driver. Dead-letter channels require only the `bk-dead-letter-*` headers, since an invalid
+  message may lack the CloudEvents ones; `bk-requeued-from` is described. A `Date` in a schema
+  is written as JSON does, and a cyclic schema throws instead of overflowing the stack.
 - NATS: a message another client sent close to `max_payload` is dead-lettered without the
   `bk-dead-letter-*` headers that do not fit, instead of coming back forever. A dead letter whose
   publish outlasts the lease is no longer acknowledged, which could have removed the copy the
