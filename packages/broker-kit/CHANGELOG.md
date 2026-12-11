@@ -20,6 +20,10 @@
   `entryFormat`, a message travels to Redis once instead of in both layouts, and `encode` is no
   longer called for delayed messages, which never reach the topic stream. Whether a message is
   delayed is now decided by the sender's clock, as on the other drivers.
+- NATS: a message another client sent close to `max_payload` is dead-lettered without the
+  `bk-dead-letter-*` headers that do not fit, instead of coming back forever. A dead letter whose
+  publish outlasts the lease is no longer acknowledged, which could have removed the copy the
+  server had redelivered to another consumer.
 
 ## 0.1.0
 

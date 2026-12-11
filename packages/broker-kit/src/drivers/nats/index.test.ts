@@ -365,6 +365,30 @@ describe('nats driver specifics', () => {
 		await driver.close();
 	});
 
+	test('a message close to max_payload is dead-lettered without the error text that does not fit', async () => {
+		const driver = await createDriver();
+		const topic = topicName('full');
+		await driver.ensure({ topics: [{ name: topic, groups: ['g'] }] });
+		// Fills max_payload but for a few hundred bytes, like a client that knows nothing of the headroom.
+		const body = new Uint8Array(driver.capabilities.maxMessageBytes - 600);
+		await driver.publish([msg(topic, 'big', { body })]);
+		const controller = new AbortController();
+		const delivery = (await consume(driver, sub(topic), controller.signal).next()).value!;
+		await delivery.deadLetter({
+			'bk-dead-letter-reason': 'max-attempts',
+			'bk-dead-letter-error': 'x'.repeat(1000)
+		});
+		const letter = (
+			await consume(driver, sub(`${topic}.g.dlq`, { group: 'dlq' }), controller.signal).next()
+		).value!;
+		expect(letter.id).toBe('big');
+		expect(letter.body.byteLength).toBe(body.byteLength);
+		expect(letter.headers['bk-dead-letter-reason']).toBe('max-attempts');
+		expect(letter.headers['bk-dead-letter-error']).toBeUndefined();
+		controller.abort();
+		await driver.close();
+	});
+
 	test('aborting mid-batch loses nothing that was fetched', async () => {
 		const driver = await createDriver();
 		const topic = topicName('batch');

@@ -37,6 +37,7 @@ import {
 import { headers as natsHeaders } from '@nats-io/transport-node';
 
 import { assertName, DEAD_LETTER_GROUP, deadLetterTopic } from '../../driver.ts';
+import { LIBRARY_HEADERS } from '../../message.ts';
 import { assertDurationOption } from '../options.ts';
 
 /** Options of `nats(...)`. */
@@ -362,6 +363,9 @@ export function nats(options: NatsOptions): Driver {
 		}
 	}
 
+	const tooLarge = (error: unknown) =>
+		/max_payload/.test(String((error as { cause?: unknown })?.cause ?? error));
+
 	/** The headers as published: lowercase names, no `Nats-*` ones the server added. */
 	function readHeaders(msg: JsMsg): { id: string; headers: Headers } {
 		let headers: Headers = {};
@@ -490,16 +494,30 @@ export function nats(options: NatsOptions): Driver {
 				},
 				deadLetter: (extra) =>
 					settle(async () => {
-						await publishOne({
-							id,
-							topic: sub.deadLetterTopic,
-							headers: { ...headers, ...extra },
-							body: msg.data,
-							// Keyed by the stream entry, not the id: two messages another client sent with the same
-							// ce-id would otherwise count as one, and the second would be acked without its letter.
-							dedupKey: `dl:${msg.info.stream}:${msg.info.streamSequence}`
-						});
-						await msg.ackAck();
+						// A message another client sent close to max_payload has no room for every header the
+						// letter adds: the error text goes first, then the rest, rather than the letter.
+						const { [LIBRARY_HEADERS.deadLetterError]: _error, ...short } = extra;
+						const attempts = [extra, short, {}];
+						for (const [i, more] of attempts.entries()) {
+							try {
+								await publishOne({
+									id,
+									topic: sub.deadLetterTopic,
+									headers: { ...headers, ...more },
+									body: msg.data,
+									// Keyed by the stream entry, not the id: two messages another client sent with the
+									// same ce-id would otherwise count as one, and the second would be acked without its
+									// letter. A redelivery dead-lettered again is dropped as a duplicate.
+									dedupKey: `dl:${msg.info.stream}:${msg.info.streamSequence}`
+								});
+								break;
+							} catch (error) {
+								if (i === attempts.length - 1 || !tooLarge(error)) throw error;
+							}
+						}
+						// The letter took longer than the lease: the server may have redelivered the message,
+						// and this ack would remove the new copy. The redelivery dead-letters it again.
+						if (Date.now() < leaseUntil) await msg.ackAck();
 					}),
 				release: h.release,
 				extend: async () => {
