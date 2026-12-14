@@ -96,9 +96,13 @@ const SCHEMA_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 // The rules of assertName (driver.ts) and the core's job group, repeated for the SQL functions.
 const TOPIC_NAME = '^[a-z0-9][a-z0-9._-]{0,99}$';
 const GROUP_NAME = '^[a-z0-9][a-z0-9_-]{0,99}$';
-// The rules of assertHeaders and assertText (message.ts). PostgreSQL text cannot hold \x00.
+// The rules of assertHeaders and assertText (message.ts). PostgreSQL text cannot hold \x00. The
+// spaces are JavaScript's \s spelled out: PostgreSQL's own \s depends on the database's locale. For
+// an E'' string, hence the doubled backslashes: a plain one changes its meaning with
+// standard_conforming_strings.
 const HEADER_NAME = '^[a-z0-9][a-z0-9._-]*$';
-const UNSAFE_VALUE = '[\\x01-\\x08\\x0a-\\x1f\\x7f]|^\\s|\\s$';
+const SPACE = String.raw`[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]`;
+const UNSAFE_VALUE = String.raw`[\\u0001-\\u0008\\u000a-\\u001f\\u007f]|^${SPACE}|${SPACE}$`;
 const JOB_GROUP = 'default';
 const quote = (identifier: string) => `"${identifier}"`;
 
@@ -199,7 +203,7 @@ BEGIN
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
 	SELECT v.name INTO bad FROM (VALUES ('source', source), ('subject', subject), ('id', id), ('dedup_key', dedup_key)) AS v(name, value)
-	WHERE v.value ~ '${UNSAFE_VALUE}' LIMIT 1;
+	WHERE v.value ~ E'${UNSAFE_VALUE}' LIMIT 1;
 	IF bad IS NOT NULL THEN
 		RAISE EXCEPTION 'broker-kit: % must be one line, without control characters and without spaces at its start or end', bad
 			USING ERRCODE = 'invalid_parameter_value';
@@ -213,7 +217,7 @@ BEGIN
 			USING ERRCODE = 'invalid_parameter_value';
 	END IF;
 	SELECT h.key INTO bad FROM jsonb_each(headers) AS h
-	WHERE h.key !~ '${HEADER_NAME}' OR jsonb_typeof(h.value) <> 'string' OR h.value #>> '{}' ~ '${UNSAFE_VALUE}' LIMIT 1;
+	WHERE h.key !~ '${HEADER_NAME}' OR jsonb_typeof(h.value) <> 'string' OR h.value #>> '{}' ~ E'${UNSAFE_VALUE}' LIMIT 1;
 	IF bad IS NOT NULL THEN
 		RAISE EXCEPTION 'broker-kit: invalid header "%": use a name of lowercase letters, digits, ".", "_" and "-", and a string value on one line without control characters or spaces at its edges', bad
 			USING ERRCODE = 'invalid_parameter_value';
@@ -657,11 +661,6 @@ export function postgres(options: PostgresOptions): Driver {
 	};
 	const notifyRows = ({ rows }: { rows: Row[] }) =>
 		notifyGroups((rows[0]?.keys as string[] | null) ?? []);
-	/**
-	 * Rows that become claimable a poll interval from now or later need no wake-up: every idle
-	 * consumer polls before then and times its next look by the earliest `visible_at`.
-	 */
-	const dueSoon = (delayMs: number) => delayMs < pollIntervalMs;
 
 	// --- LISTEN connection -------------------------------------------------------------------
 
@@ -842,9 +841,9 @@ export function postgres(options: PostgresOptions): Driver {
 				ack: () => settle(() => pool.query(statements.ack, [h.seq, h.attempt])),
 				retry: (delayMs) =>
 					settle(() =>
-						pool
-							.query(statements.retry, [h.seq, h.attempt, Math.max(0, delayMs)])
-							.then((result) => dueSoon(delayMs) && notifyRows(result))
+						// Notified even when the delay is long: a consumer asleep until its next poll has to
+						// set its timer by the new row, and only it knows how long it sleeps.
+						pool.query(statements.retry, [h.seq, h.attempt, Math.max(0, delayMs)]).then(notifyRows)
 					),
 				deadLetter: (headers) =>
 					settle(() =>
@@ -985,8 +984,7 @@ export function postgres(options: PostgresOptions): Driver {
 					client.release(failed);
 				}
 			}
-			const now = Date.now();
-			if (messages.some((m) => dueSoon((m.notBefore ?? now) - now))) notifyGroups(keys);
+			notifyGroups(keys);
 			if (messages.some((m) => m.dedupKey !== undefined)) sweepDedup();
 		},
 

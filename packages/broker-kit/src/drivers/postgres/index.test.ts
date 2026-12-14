@@ -1097,35 +1097,70 @@ test('an onError that throws does not become an unhandled rejection', async () =
 	}
 });
 
-test('NOTIFY goes out on the schema channel, and only for rows due before the next poll', async () => {
-	const driver = createDriver({ pollIntervalMs: 1000 });
-	const [topic, group] = [`quiet.${unique()}`, `g-${unique()}`];
+test('NOTIFY goes out on the channel named after the schema', async () => {
+	const driver = createDriver();
+	const [topic, group] = [`channel.${unique()}`, `g-${unique()}`];
 	const listener = await admin.connect();
 	const heard: string[] = [];
-	const controller = new AbortController();
 	try {
 		listener.on('notification', ({ channel, payload }) => heard.push(`${channel} ${payload}`));
 		await listener.query(`LISTEN "${schema}"`);
 		await driver.ensure({ topics: [{ name: topic, groups: [group] }] });
-		const expected = `${schema} ${schema}:${topic}/${group}`;
-
-		await driver.publish([message(topic, { notBefore: Date.now() + 60_000 })]);
 		await driver.publish([message(topic)]);
 		await sleep(200);
-		expect(heard).toEqual([expected]);
-
-		heard.length = 0;
-		const iterator = driver
-			.consume(subscriptionOf(topic, group), controller.signal)
-			[Symbol.asyncIterator]();
-		const first = (await iterator.next()).value!;
-		await first.retry(60_000);
-		await sleep(200);
-		expect(heard).toEqual([]);
+		expect(heard).toEqual([`${schema} ${schema}:${topic}/${group}`]);
 	} finally {
-		controller.abort();
 		await listener.query('UNLISTEN *');
 		listener.release();
+		await driver.close();
+	}
+});
+
+test('a delayed message is on time for a consumer that polls less often than the sender', async () => {
+	const sender = createDriver({ pollIntervalMs: 200 });
+	const consumer = createDriver({ pollIntervalMs: 20_000 });
+	const [topic, group] = [`lazy.${unique()}`, `g-${unique()}`];
+	const controller = new AbortController();
+	try {
+		await consumer.ensure({ topics: [{ name: topic, groups: [group] }] });
+		const next = firstOf(consumer, subscriptionOf(topic, group), controller.signal);
+		await sleep(300); // asleep until its next poll by now
+		const due = Date.now() + 1000;
+		await sender.publish([message(topic, { notBefore: due })]);
+		const result = await Promise.race([next, sleep(5000).then(() => undefined)]);
+		expect(result?.done).toBe(false);
+		expect(Date.now() - due).toBeLessThan(1000);
+	} finally {
+		controller.abort();
+		await Promise.all([sender.close(), consumer.close()]);
+	}
+});
+
+test('SQL publish refuses the same edge spaces as the library, whatever the locale and string settings', async () => {
+	const driver = createDriver();
+	const [topic, group] = [`spaces.${unique()}`, `g-${unique()}`];
+	const client = await admin.connect();
+	try {
+		await driver.ensure({ topics: [{ name: topic, groups: [group] }] });
+		const refused = async (subject: string) =>
+			client
+				.query(`SELECT "${schema}".publish($1, '{}', 'orders', subject => $2)`, [topic, subject])
+				.then(() => false)
+				.catch((error: Error) => /subject must be one line/.test(error.message) || error.message);
+		const characters = Array.from({ length: 0xffff }, (_, i) => String.fromCharCode(i + 1)).filter(
+			(c) => /\s/.test(c) || ['\u0085', '\u200b', 'é', 's', 'u'].includes(c)
+		);
+		for (const setting of ['on', 'off']) {
+			await client.query(`SET standard_conforming_strings = ${setting}`);
+			for (const c of characters) {
+				const code = `U+${c.charCodeAt(0).toString(16)} ${setting}`;
+				expect([code, await refused(`${c}x`)]).toEqual([code, /\s/.test(c)]);
+				expect([code, await refused(`x${c}`)]).toEqual([code, /\s/.test(c)]);
+			}
+		}
+	} finally {
+		await client.query('RESET standard_conforming_strings');
+		client.release();
 		await driver.close();
 	}
 });

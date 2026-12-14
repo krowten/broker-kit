@@ -12,7 +12,7 @@ description: How failures are retried with backoff, when a message is dead-lette
 | The handler throws, `attempt < maxAttempts`               | Retried after `backoff(attempt)`.                                                     |
 | The handler throws, `attempt >= maxAttempts`              | Dead-lettered, reason `max-attempts`.                                                 |
 | The handler throws `NonRetryableError`                    | Dead-lettered, reason `non-retryable`.                                                |
-| The handler times out (`timeoutMs`)                       | Counts as a throw.                                                                    |
+| Handling runs out of `timeoutMs`                          | Counts as a throw.                                                                    |
 | Invalid envelope, unparsable body, or schema check failed | Dead-lettered, reason `invalid-message`. No retries: the message will not get better. |
 | `attempt > maxAttempts` before the handler runs           | Dead-lettered, reason `max-attempts`. The handler is not called.                      |
 

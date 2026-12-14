@@ -298,6 +298,64 @@ describe('retries and dead letters', () => {
 		expect(ran).toEqual([]);
 	});
 
+	test('next() rejects in a consume middleware when the handler runs out of time', async () => {
+		const seen: string[] = [];
+		const b = bus({
+			middleware: [
+				{
+					async consume(_, next) {
+						try {
+							await next();
+						} catch (error) {
+							seen.push((error as Error).name);
+							throw error;
+						} finally {
+							seen.push('released');
+						}
+					}
+				}
+			]
+		});
+		// Ignores ctx.signal, like a handler stuck in someone else's code.
+		b.work(sendEmail, () => new Promise<void>(() => {}), {
+			...quick,
+			maxAttempts: 1,
+			timeoutMs: 30
+		});
+		const letters = deadLetters(b, sendEmail);
+		await b.enqueue(sendEmail, { to: 'a@example.com' });
+		await until(() => letters.length === 1);
+		expect(seen).toEqual(['HandlerTimeoutError', 'released']);
+	});
+
+	test('no consume middleware starts for a delivery whose validation finished too late', async () => {
+		let late = false;
+		const slowJob = defineJob({
+			name: 'email.late-schema',
+			schema: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate: async (value: unknown) => {
+						if (late) await new Promise((resolve) => setTimeout(resolve, 80));
+						return { value };
+					}
+				}
+			}
+		});
+		const started: unknown[] = [];
+		const b = bus({
+			middleware: [{ consume: (ctx, next) => (started.push(ctx.attempt), next()) }]
+		});
+		await b.enqueue(slowJob, {});
+		late = true;
+		b.work(slowJob, () => {}, { ...quick, maxAttempts: 1, timeoutMs: 30 });
+		const letters = deadLetters(b, slowJob);
+		await until(() => letters.length === 1);
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		expect(started).toEqual([]);
+	});
+
 	test('dead letters can be requeued to the job topic', async () => {
 		const b = bus();
 		const seen: Array<{ attempt: number; headers: Record<string, string> }> = [];

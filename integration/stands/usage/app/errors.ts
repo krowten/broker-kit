@@ -58,7 +58,7 @@ bus.deadLetters(renderReport).consume((letter) => void letters.push(letter));
 await bus.enqueue(renderReport, { id: 'r-1' });
 await until(() => letters.length === 1, 'the timed-out report');
 assert.equal(letters[0]!.reason, 'max-attempts');
-assert.equal(letters[0]!.error, 'The handler timed out after 50 ms');
+assert.equal(letters[0]!.error, 'Handling timed out after 50 ms');
 
 // Errors a send throws before anything reaches the broker.
 await assert.rejects(

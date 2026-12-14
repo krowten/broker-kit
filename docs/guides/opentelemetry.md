@@ -168,5 +168,6 @@ const bus = createBus({ driver, middleware: [logging, tenant] });
   validated `payload`), the delivery `attempt` and the `group`. It runs inside the `process`
   span, for valid messages only. Throwing counts as a handler failure. Not calling `next` skips the
   handler, and the message is acknowledged as handled: throw instead to have it retried or
-  dead-lettered. The consumer's `timeoutMs` covers the middleware too: one still running when it
-  runs out is left behind, and the attempt fails with `HandlerTimeoutError`.
+  dead-lettered. The consumer's `timeoutMs` covers the middleware too. When it runs out, the
+  attempt fails with `HandlerTimeoutError` and `next()` rejects with it, so a `finally` runs even if
+  the handler hangs; catching the error there does not change the outcome.

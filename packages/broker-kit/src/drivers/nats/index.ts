@@ -304,7 +304,8 @@ export function nats(options: NatsOptions): Driver {
 		]);
 	}
 
-	async function publishOne(message: OutboundMessage) {
+	/** `bare` leaves out what the driver itself adds: the server's deduplication and the id header. */
+	async function publishOne(message: OutboundMessage, bare = false) {
 		assertName('topic', message.topic);
 		const { js } = await getClients();
 		const { subject, scheduleSubject, groupSubject } = await topicNames(message.topic);
@@ -324,7 +325,7 @@ export function nats(options: NatsOptions): Driver {
 			if (name === 'content-type') hdrs.set(CONTENT_TYPE, encodeAttribute(value));
 			else hdrs.set(name, name.startsWith('ce-') ? encodeAttribute(value) : value);
 		}
-		if (message.headers['ce-id'] !== message.id) hdrs.set(ID_HEADER, message.id);
+		if (!bare && message.headers['ce-id'] !== message.id) hdrs.set(ID_HEADER, message.id);
 
 		// A retried publish of the same message or key is dropped by the stream. The prefixes keep
 		// the two namespaces apart: a dedupKey can never equal a message id.
@@ -347,7 +348,12 @@ export function nats(options: NatsOptions): Driver {
 			} else {
 				// With no consumer filtering a missing group's subject, Interest retention drops it.
 				const target = message.group === undefined ? subject : groupSubject(message.group);
-				await js.publish(target, message.body, { headers: hdrs, msgID });
+				await js.publish(
+					target,
+					message.body,
+					// An empty header block still takes 12 bytes.
+					bare ? (hdrs.keys().length ? { headers: hdrs } : {}) : { headers: hdrs, msgID }
+				);
 			}
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
@@ -495,12 +501,18 @@ export function nats(options: NatsOptions): Driver {
 				deadLetter: (extra) =>
 					settle(async () => {
 						// A message another client sent close to max_payload has no room for every header the
-						// letter adds: the error text goes first, then the rest, rather than the letter.
+						// letter adds: the error text goes first, then the rest, then what the driver adds. The
+						// last one is no bigger than the message was, so it always fits.
 						const { [LIBRARY_HEADERS.deadLetterError]: _error, ...short } = extra;
-						const attempts = [extra, short, {}];
-						for (const [i, more] of attempts.entries()) {
+						const attempts: Array<[Headers, boolean]> = [
+							[extra, false],
+							[short, false],
+							[{}, false],
+							[{}, true]
+						];
+						for (const [i, [more, bare]] of attempts.entries()) {
 							try {
-								await publishOne({
+								const letter = {
 									id,
 									topic: sub.deadLetterTopic,
 									headers: { ...headers, ...more },
@@ -509,7 +521,8 @@ export function nats(options: NatsOptions): Driver {
 									// same ce-id would otherwise count as one, and the second would be acked without its
 									// letter. A redelivery dead-lettered again is dropped as a duplicate.
 									dedupKey: `dl:${msg.info.stream}:${msg.info.streamSequence}`
-								});
+								};
+								await publishOne(letter, bare);
 								break;
 							} catch (error) {
 								if (i === attempts.length - 1 || !tooLarge(error)) throw error;
@@ -610,7 +623,7 @@ export function nats(options: NatsOptions): Driver {
 
 		async publish(messages) {
 			assertOpen();
-			await Promise.all(messages.map(publishOne));
+			await Promise.all(messages.map((message) => publishOne(message)));
 		},
 
 		consume,

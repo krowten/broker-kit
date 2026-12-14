@@ -389,6 +389,23 @@ describe('nats driver specifics', () => {
 		await driver.close();
 	});
 
+	test('a message that fills max_payload to the last byte is dead-lettered too', async () => {
+		const driver = await createDriver();
+		const topic = topicName('brim');
+		await driver.ensure({ topics: [{ name: topic, groups: ['g'] }] });
+		const size = driver.capabilities.maxMessageBytes;
+		connections.at(-1)!.publish((await driver.describe!(topic)).address, new Uint8Array(size));
+		const controller = new AbortController();
+		const delivery = (await consume(driver, sub(topic), controller.signal).next()).value!;
+		await delivery.deadLetter({ 'bk-dead-letter-reason': 'invalid-message' });
+		const letter = (
+			await consume(driver, sub(`${topic}.g.dlq`, { group: 'dlq' }), controller.signal).next()
+		).value!;
+		expect(letter.body.byteLength).toBe(size);
+		controller.abort();
+		await driver.close();
+	});
+
 	test('aborting mid-batch loses nothing that was fetched', async () => {
 		const driver = await createDriver();
 		const topic = topicName('batch');

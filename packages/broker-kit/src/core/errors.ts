@@ -44,8 +44,9 @@ export class ValidationError extends Error {
 }
 
 /**
- * The handler ran longer than `timeoutMs`. The bus aborts `ctx.signal` and counts the attempt as
- * failed with this error: retried, or dead-lettered with reason `max-attempts`.
+ * One delivery took longer than `timeoutMs`: an async schema, consume middleware and the handler
+ * together. The bus aborts `ctx.signal` and counts the attempt as failed with this error: retried,
+ * or dead-lettered with reason `max-attempts`.
  */
 export class HandlerTimeoutError extends Error {
 	override name = 'HandlerTimeoutError';

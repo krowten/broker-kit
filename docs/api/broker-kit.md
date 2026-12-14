@@ -12,8 +12,9 @@ subpaths (`broker-kit/postgres`, ...).
 
 ### HandlerTimeoutError
 
-The handler ran longer than `timeoutMs`. The bus aborts `ctx.signal` and counts the attempt as
-failed with this error: retried, or dead-lettered with reason `max-attempts`.
+One delivery took longer than `timeoutMs`: an async schema, consume middleware and the handler
+together. The bus aborts `ctx.signal` and counts the attempt as failed with this error: retried,
+or dead-lettered with reason `max-attempts`.
 
 #### Extends
 
@@ -1959,7 +1960,7 @@ The worker's `maxAttempts`: on `attempt === maxAttempts` a failure dead-letters 
 signal: AbortSignal;
 ```
 
-Aborts on handler timeout and when shutdown runs out of time.
+Aborts when `timeoutMs` or the time for shutdown runs out.
 
 ***
 

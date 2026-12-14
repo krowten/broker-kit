@@ -202,13 +202,13 @@ async function withDriver(options: AsyncApiDriverOptions): Promise<AsyncApiDocum
 
 /** Throws on what would make a wrong document, before anything is built or described. */
 function check({ contracts, consumes = [] }: Omit<AsyncApiOptions, 'info' | 'servers'>) {
-	const topics = new Set<string>();
+	const topics = new Map<string, Contract>();
 	for (const { contract } of entriesOf(contracts)) {
 		// A second contract on a topic would silently replace the first one's channel and message.
-		if (topics.has(contract.topic)) {
-			throw new TypeError(`contracts: topic "${contract.topic}" is listed more than once`);
+		if ((topics.get(contract.topic) ?? contract) !== contract) {
+			throw new TypeError(`contracts: two contracts share the topic "${contract.topic}"`);
 		}
-		topics.add(contract.topic);
+		topics.set(contract.topic, contract);
 	}
 	const known = new Set(entriesOf(contracts).map((e) => e.contract));
 	for (const { contract, group } of consumes) {

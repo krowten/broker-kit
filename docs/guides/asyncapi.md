@@ -13,7 +13,7 @@ Every option is typed in the [API reference](../api/broker-kit/asyncapi.md).
 - One channel per contract, with the topic as its address (with a driver, the broker address).
 - One message per contract: the payload JSON Schema, the contract's `description`, `contentType: application/json`, and a header schema for the [CloudEvents headers](../reference/message-format.md) (`ce-specversion`, `ce-id`, `ce-source`, `ce-type`, `ce-time`, `ce-subject`, `content-type`, `traceparent`, `tracestate`), and `bk-requeued-from`, which a requeued dead letter carries.
 - Operations: a job gets a `send` and a `receive` operation. An event gets a `send` operation, plus one `receive` operation for every `{ contract, group }` you list in `consumes`.
-- For each `receive` operation, a dead-letter channel (`<topic>.<group>.dlq`) with the same payload and the `bk-dead-letter-*` headers. Only those are required there: a letter with reason `invalid-message` holds the headers and body as they were received, which may lack the CloudEvents attributes or break the payload schema.
+- For each `receive` operation, a dead-letter channel (`<topic>.<group>.dlq`) with the same payload and the `bk-dead-letter-*` headers. Only those are required there: a letter with reason `invalid-message` holds the headers and body as they were received, which may lack the CloudEvents attributes or break the payload schema. On NATS a letter at the edge of `max_payload` may lack some of the `bk-dead-letter-*` headers as well.
 
 The output is a plain object with sorted keys, so you can commit the file and review diffs. The ids
 are stable: channels are named after their topic, operations `<topic>.send` and

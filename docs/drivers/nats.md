@@ -94,7 +94,8 @@ drops the message on arrival.
   message is not acknowledged: it is redelivered and dead-lettered again, and the stream drops the
   second letter as a duplicate within `dedupWindowMs`. A message another client sent so close to
   `max_payload` that the dead-letter headers do not fit loses `bk-dead-letter-error` first, then
-  the other `bk-dead-letter-*` headers, instead of failing.
+  the other `bk-dead-letter-*` headers, and at the very limit the `Nats-Msg-Id` that drops a second
+  letter, instead of failing.
 - `maxInFlight` is enforced by the driver: each pull asks for no more messages than there are free
   slots. The server-side `MaxAckPending` is unlimited, because a retry waiting out its delay counts
   towards it and would otherwise use up slots.

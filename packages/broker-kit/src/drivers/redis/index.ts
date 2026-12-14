@@ -8,7 +8,9 @@
  * - `<prefix>:{topic}:g:<group>:delayed` — the group's sorted set of retries and `notBefore`
  *   messages, scored by due time;
  * - `<prefix>:{topic}:delayed:<uuid>` — a `notBefore` message waiting for several groups, stored
- *   once and deleted when the last group's set has moved it;
+ *   once and deleted when the last group has moved it;
+ * - `<prefix>:{topic}:g:<group>:shared` — the group's sorted set of keys of such messages, apart from
+ *   `delayed`: a consumer of version 0.1 would take a key there for a message and lose it;
  * - `<prefix>:{topic}:dedup:<key>` — dedup markers with a TTL.
  *
  * On a Redis Cluster a dead-letter topic's keys carry its source topic's hash tag instead,
@@ -176,30 +178,38 @@ redis.call('XACKDEL', stream, group, 'ACKED', 'IDS', 1, id)
 return 1
 `;
 
-// Moves due entries of one group's sorted set into its private stream; returns ms until the next
-// one is due, 0 to call again at once, -1 when nothing is scheduled.
+// Moves due entries of one group's sorted sets into its private stream; returns ms until the next
+// one is due, 0 to call again at once, -1 when nothing is scheduled. KEYS[1] holds whole messages,
+// KEYS[3] the keys of messages stored once for several groups (see PUBLISH).
 const MOVE = `
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local due = redis.call('ZRANGE', KEYS[1], '-inf', now, 'BYSCORE', 'LIMIT', 0, ${MOVE_BATCH})
 for _, member in ipairs(due) do
 	local e = cmsgpack.unpack(member)
-	local id, headers, body = e[2] or '', e[3] or '{}', e[4] or ''
-	-- A delayed message for several groups is stored once (see PUBLISH); the last group deletes it.
-	if e[6] then
-		local m = redis.call('HMGET', e[6], 'id', 'headers', 'body')
-		id, headers, body = m[1], m[2], m[3]
-		if redis.call('HINCRBY', e[6], 'left', -1) <= 0 then redis.call('DEL', e[6]) end
-	end
-	if id then
-		redis.call('XADD', KEYS[2], '*', 'id', id, 'headers', headers, 'body', body, 'attempt', e[5] or 0)
-	end
+	redis.call('XADD', KEYS[2], '*', 'id', e[2] or '', 'headers', e[3] or '{}', 'body', e[4] or '', 'attempt', e[5] or 0)
 	redis.call('ZREM', KEYS[1], member)
 end
-if #due == ${MOVE_BATCH} then return 0 end
-local next = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-if next[2] then return math.max(tonumber(next[2]) - now, 1) end
-return -1
+local shared = redis.call('ZRANGE', KEYS[3], '-inf', now, 'BYSCORE', 'LIMIT', 0, ${MOVE_BATCH})
+for _, key in ipairs(shared) do
+	local m = redis.call('HMGET', key, 'id', 'headers', 'body')
+	if m[1] then
+		redis.call('XADD', KEYS[2], '*', 'id', m[1], 'headers', m[2], 'body', m[3], 'attempt', 0)
+		-- The last group to move the message deletes it.
+		if redis.call('HINCRBY', key, 'left', -1) <= 0 then redis.call('DEL', key) end
+	end
+	redis.call('ZREM', KEYS[3], key)
+end
+if #due == ${MOVE_BATCH} or #shared == ${MOVE_BATCH} then return 0 end
+local wait = -1
+for _, set in ipairs({KEYS[1], KEYS[3]}) do
+	local next = redis.call('ZRANGE', set, 0, 0, 'WITHSCORES')
+	if next[2] then
+		local ms = math.max(tonumber(next[2]) - now, 1)
+		if wait < 0 or ms < wait then wait = ms end
+	end
+end
+return wait
 `;
 
 // One message; -1 when the topic's stream does not exist (never ensured, or lost with the server's
@@ -207,9 +217,10 @@ return -1
 // write, so the message reaches exactly the groups that exist now. A message with a group (ARGV[9])
 // goes to that group alone, and to nothing when that group does not exist; dedup applies as usual.
 //
-// A delayed message (ARGV[4], its due time) waits in the sorted set of every broker-kit group: one
-// with a private stream, since a group of another program would never read its set. For more than
-// one group the message is stored once, in a hash the sets refer to. These keys are built from
+// A delayed message (ARGV[4], its due time) waits for every broker-kit group: one with a private
+// stream, since a group of another program would never read its set. For one group it goes whole
+// into the group's `delayed` set; for more it is stored once, in a hash whose key goes into each
+// group's `shared` set. These keys are built from
 // ARGV[1], which carries the topic's hash tag, because the groups are only known here; a script
 // without a shebang may touch undeclared keys of the declared keys' slot on a cluster.
 //
@@ -227,20 +238,18 @@ end
 if #groups == 0 then return 0 end
 if ARGV[2] == '1' and not redis.call('SET', KEYS[2], '1', 'NX', 'PX', ARGV[3]) then return 0 end
 if ARGV[4] ~= '' then
-	local sets = {}
+	local own = {}
 	for _, g in ipairs(groups) do
-		local own = ARGV[1] .. ':g:' .. g
-		if redis.call('EXISTS', own .. ':stream') == 1 then sets[#sets + 1] = own .. ':delayed' end
+		local base = ARGV[1] .. ':g:' .. g
+		if redis.call('EXISTS', base .. ':stream') == 1 then own[#own + 1] = base end
 	end
-	local member
-	if #sets == 1 then
-		member = cmsgpack.pack({ARGV[5], ARGV[6], ARGV[7], ARGV[8], 0})
-	elseif #sets > 1 then
+	if #own == 1 then
+		redis.call('ZADD', own[1] .. ':delayed', tonumber(ARGV[4]), cmsgpack.pack({ARGV[5], ARGV[6], ARGV[7], ARGV[8], 0}))
+	elseif #own > 1 then
 		local key = ARGV[1] .. ':delayed:' .. ARGV[5]
-		redis.call('HSET', key, 'id', ARGV[6], 'headers', ARGV[7], 'body', ARGV[8], 'left', #sets)
-		member = cmsgpack.pack({ARGV[5], '', '', '', 0, key})
+		redis.call('HSET', key, 'id', ARGV[6], 'headers', ARGV[7], 'body', ARGV[8], 'left', #own)
+		for _, base in ipairs(own) do redis.call('ZADD', base .. ':shared', tonumber(ARGV[4]), key) end
 	end
-	for _, set in ipairs(sets) do redis.call('ZADD', set, tonumber(ARGV[4]), member) end
 elseif ARGV[9] ~= '' then
 	redis.call('XADD', KEYS[3], '*', 'id', ARGV[6], 'headers', ARGV[7], 'body', ARGV[8], 'attempt', 0)
 elseif #ARGV > 9 then
@@ -290,7 +299,7 @@ local function part(key, group)
 end
 local w1, f1 = part(KEYS[1], ARGV[1])
 local w2, f2 = part(KEYS[2], ARGV[1])
-return {w1 + w2, f1 + f2, redis.call('ZCARD', KEYS[3])}
+return {w1 + w2, f1 + f2, redis.call('ZCARD', KEYS[3]) + redis.call('ZCARD', KEYS[4])}
 `;
 
 const FORGET_CONSUMER = `
@@ -400,6 +409,7 @@ export function redis(options: RedisOptions): Driver {
 	const topicStream = (b: string) => `${b}:stream`;
 	const groupStream = (b: string, group: string) => `${b}:g:${group}:stream`;
 	const delayedSet = (b: string, group: string) => `${b}:g:${group}:delayed`;
+	const sharedSet = (b: string, group: string) => `${b}:g:${group}:shared`;
 
 	const script = (source: string) => {
 		let sha: Promise<string> | undefined;
@@ -653,7 +663,7 @@ export function redis(options: RedisOptions): Driver {
 					wake = undefined;
 					continue;
 				}
-				const nextDue = await moveScript<number>([delayed, streams[1]!], []);
+				const nextDue = await moveScript<number>([delayed, streams[1]!, sharedSet(b, group)], []);
 				if (nextDue === 0) continue;
 				if (signal.aborted || closed) break;
 				const block = nextDue < 0 ? pollIntervalMs : Math.min(nextDue, pollIntervalMs);
@@ -829,7 +839,7 @@ export function redis(options: RedisOptions): Driver {
 			assertName('group', group);
 			const b = base(topic);
 			const [waiting, inFlight, delayed] = await statsScript<number[]>(
-				[topicStream(b), groupStream(b, group), delayedSet(b, group)],
+				[topicStream(b), groupStream(b, group), delayedSet(b, group), sharedSet(b, group)],
 				[group]
 			);
 			return { waiting: Number(waiting), inFlight: Number(inFlight), delayed: Number(delayed) };

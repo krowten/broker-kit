@@ -147,23 +147,34 @@ export async function runWithTimeout(
 	if (shutdown.aborted) throw shutdown.reason;
 	const timeout = new AbortController();
 	const signal = AbortSignal.any([shutdown, timeout.signal]);
+	const timer = setTimeout(
+		() => timeout.abort(new HandlerTimeoutError(`Handling timed out after ${timeoutMs} ms`)),
+		timeoutMs
+	);
+	try {
+		await untilAborted(fn, signal);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Runs `fn`; rejects with the abort reason as soon as `signal` aborts, even if `fn` keeps running. */
+export async function untilAborted(
+	fn: (signal: AbortSignal) => Promise<void> | void,
+	signal: AbortSignal
+): Promise<void> {
+	if (signal.aborted) throw signal.reason;
 	let onAbort = () => {};
 	const aborted = new Promise<never>((_, reject) => {
 		onAbort = () => reject(signal.reason);
-		if (signal.aborted) onAbort();
-		else signal.addEventListener('abort', onAbort, { once: true });
+		signal.addEventListener('abort', onAbort, { once: true });
 	});
-	const timer = setTimeout(
-		() => timeout.abort(new HandlerTimeoutError(`The handler timed out after ${timeoutMs} ms`)),
-		timeoutMs
-	);
 	const running = Promise.resolve().then(() => fn(signal));
 	// It may settle after the race is lost; that outcome is already decided.
 	running.catch(() => {});
 	try {
 		await Promise.race([running, aborted]);
 	} finally {
-		clearTimeout(timer);
 		signal.removeEventListener('abort', onAbort);
 	}
 }

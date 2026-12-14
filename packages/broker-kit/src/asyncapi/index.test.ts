@@ -117,7 +117,11 @@ describe('generateAsyncApi', () => {
 		const info = { title: 'Shop', version: '1.0.0' };
 		const again = defineEvent({ type: 'order.placed', schema: z.object({}) });
 		expect(() => generateAsyncApi({ info, contracts: [orderPlaced, again] })).toThrow(
-			/topic "order\.placed" is listed more than once/
+			/two contracts share the topic "order\.placed"/
+		);
+		// The same contract twice describes the same channel twice.
+		expect(generateAsyncApi({ info, contracts: [orderPlaced, orderPlaced] })).toEqual(
+			generateAsyncApi({ info, contracts: [orderPlaced] })
 		);
 		for (const [group, error] of [
 			['Bad.Group', /Invalid group name/],

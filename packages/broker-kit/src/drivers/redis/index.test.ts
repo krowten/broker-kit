@@ -472,9 +472,12 @@ describe('driver specifics', () => {
 			return found.sort();
 		};
 		expect(await keys('delayed:*')).toHaveLength(1);
-		expect(await keys('g:*:delayed')).toEqual(
-			['a', 'b', 'c'].map((g) => `${prefix}:{${topic}}:g:${g}:delayed`)
+		expect(await keys('g:*:shared')).toEqual(
+			['a', 'b', 'c'].map((g) => `${prefix}:{${topic}}:g:${g}:shared`)
 		);
+		// Version 0.1 reads `delayed` and takes every member for a whole message: it must not see these.
+		expect(await keys('g:*:delayed')).toEqual([]);
+		expect((await driver.stats!(topic, 'a')).delayed).toBe(1);
 
 		const controller = new AbortController();
 		for (const group of ['a', 'b', 'c']) {

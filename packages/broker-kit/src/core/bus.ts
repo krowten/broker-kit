@@ -39,7 +39,13 @@ import {
 	safeHeaders,
 	uuidv7
 } from '../message.ts';
-import { MAX_TIMER_MS, resolveConsumerOptions, runWithTimeout, startConsumer } from './consumer.ts';
+import {
+	MAX_TIMER_MS,
+	resolveConsumerOptions,
+	runWithTimeout,
+	startConsumer,
+	untilAborted
+} from './consumer.ts';
 import { NonRetryableError, validate } from './errors.ts';
 import { compose } from './middleware.ts';
 import { ATTR, startConsumerSpan, startProducerSpan } from './telemetry.ts';
@@ -92,7 +98,7 @@ export type HandlerContext = {
 	headers: Headers;
 	/** The CloudEvents envelope. */
 	event: Envelope;
-	/** Aborts on handler timeout and when shutdown runs out of time. */
+	/** Aborts when `timeoutMs` or the time for shutdown runs out. */
 	signal: AbortSignal;
 };
 
@@ -598,6 +604,8 @@ export function createBus(options: BusOptions): Bus {
 					if (!signal.aborted) invalid = { cause };
 					return;
 				}
+				// The delivery is settled already: no middleware starts for it.
+				if (signal.aborted) return;
 				const { data: _, headers, ...event } = message;
 				const ctx: ConsumeContext = {
 					contract,
@@ -606,18 +614,22 @@ export function createBus(options: BusOptions): Bus {
 					group
 				};
 				await context.with(span.context, () =>
-					compose(consumeSteps, ctx, async () => {
-						// Shutdown began, or the time ran out, while middleware ran: the handler does not start.
-						if (signal.aborted) throw signal.reason;
-						await handler(payload, {
-							id: delivery.id,
-							attempt,
-							maxAttempts: o.maxAttempts,
-							headers,
-							event,
+					compose(consumeSteps, ctx, () =>
+						// Ends at the abort even if the handler goes on, so that `next()` rejects and middleware
+						// can clean up. Already aborted: the handler does not start.
+						untilAborted(
+							() =>
+								handler(payload, {
+									id: delivery.id,
+									attempt,
+									maxAttempts: o.maxAttempts,
+									headers,
+									event,
+									signal
+								}),
 							signal
-						});
-					})
+						)
+					)
 				);
 			};
 			try {

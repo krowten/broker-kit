@@ -14,7 +14,9 @@ Layout per topic, all keys under one hash tag `{topic}`:
 - `<prefix>:{topic}:g:<group>:delayed` — the group's sorted set of retries and `notBefore`
   messages, scored by due time;
 - `<prefix>:{topic}:delayed:<uuid>` — a `notBefore` message waiting for several groups, stored
-  once and deleted when the last group's set has moved it;
+  once and deleted when the last group has moved it;
+- `<prefix>:{topic}:g:<group>:shared` — the group's sorted set of keys of such messages, apart from
+  `delayed`: a consumer of version 0.1 would take a key there for a message and lose it;
 - `<prefix>:{topic}:dedup:<key>` — dedup markers with a TTL.
 
 On a Redis Cluster a dead-letter topic's keys carry its source topic's hash tag instead,

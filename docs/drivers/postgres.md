@@ -288,11 +288,9 @@ schema of the functions.
 
 When `notify` is true, the driver takes one connection from the pool for `LISTEN`. The channel is
 the schema name (`broker_kit` by default), so drivers on different schemas of one database do not
-wake each other. A publish, retry, release or dead letter that makes a message claimable within
-`pollIntervalMs` is followed by a `NOTIFY` whose payload is only the schema, topic and group (far
-below the 8000-byte limit); consumers of that group then claim at once. A message due later needs
-none: every idle consumer polls before then and sets a timer for the earliest one. If the
-connection drops, the driver reconnects (waiting 1 s, then twice as long after each failure, up to
+wake each other. Every publish, retry, release and dead letter is followed by a `NOTIFY` whose
+payload is only the schema, topic and group (far below the 8000-byte limit); consumers of that
+group then claim at once, or set a timer for a message due later. If the connection drops, the driver reconnects (waiting 1 s, then twice as long after each failure, up to
 10 s) and every consumer polls immediately. Polling every `pollIntervalMs` covers whatever a
 notification missed.
 

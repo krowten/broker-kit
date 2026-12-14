@@ -17,7 +17,7 @@ error may come from another copy of the package.
 | --------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ValidationError`     | `enqueue`, `publish`, `prepare` | The payload failed the contract's schema. `issues` holds the schema library's issues, each with `message` and an optional `path`. Nothing was sent.    |
 | `NonRetryableError`   | You, in a handler               | The failure will not go away: the message is dead-lettered at once, reason `non-retryable`.                                                            |
-| `HandlerTimeoutError` | The bus, on `ctx.signal`        | The handler ran past `timeoutMs`. The attempt counts as failed.                                                                                        |
+| `HandlerTimeoutError` | The bus, on `ctx.signal`        | Schema validation, consume middleware and the handler together ran past `timeoutMs`. The attempt counts as failed.                                     |
 | `InvalidMessageError` | The bus, on a received message  | A required `ce-*` header is missing or wrong, or the body is not JSON. The message is dead-lettered, reason `invalid-message`; the handler never runs. |
 
 A received payload that fails the schema is dead-lettered with reason `invalid-message` too. The
@@ -25,7 +25,8 @@ handler never sees an invalid payload.
 
 `InvalidMessageError` never reaches your code as an object: the bus catches it and dead-letters the
 message. You see it as the dead letter's `error` text and as `error.type` on the consumer span.
-`HandlerTimeoutError` reaches you as `ctx.signal.reason` while the handler still runs.
+`HandlerTimeoutError` reaches you as `ctx.signal.reason` while the handler still runs, and as the
+rejection of `next()` in consume middleware.
 
 ## When sending
 
@@ -142,7 +143,7 @@ exit on broker trouble.
 
 ## Inside a handler
 
-`ctx.signal` aborts when the handler runs past `timeoutMs` (its reason is a
+`ctx.signal` aborts when the delivery runs past `timeoutMs` (its reason is a
 `HandlerTimeoutError`) and when shutdown runs out of time (its reason is a plain `Error` with the
 message `The consumer is shutting down`; check `error instanceof HandlerTimeoutError` to tell the
 two apart). JavaScript cannot stop a function from
@@ -161,7 +162,7 @@ bus.work(
 ```
 
 The dead letter of a timed-out job has reason `max-attempts` and the error
-`The handler timed out after 50 ms`. A failed attempt keeps only the error's message, cut to
+`Handling timed out after 50 ms`. A failed attempt keeps only the error's message, cut to
 1 KiB, in `bk-dead-letter-error`; log the stack in the handler or in a consume middleware if you
 need it.
 

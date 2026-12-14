@@ -10,7 +10,8 @@
   used to pass may now fail.
 - PostgreSQL: `NOTIFY` goes out on a channel named after the schema instead of `broker_kit`, so
   schemas in one database no longer wake each other. Nothing changes with the default schema.
-  A message that becomes claimable a poll interval from now or later sends no `NOTIFY`.
+  With another one, processes on 0.1 and on this version do not wake each other while both run:
+  their messages wait for the next poll, up to `pollIntervalMs`.
 - PostgreSQL: while the database keeps failing, consumers and the `LISTEN` connection wait twice
   as long after each failure, up to 10 s, instead of retrying at a fixed rate. An `onError` that
   throws no longer causes an unhandled rejection, `close()` waits for lease extensions in flight,
@@ -19,17 +20,22 @@
   groups of other programs on the topic stream no longer get delayed sets nobody reads. With
   `entryFormat`, a message travels to Redis once instead of in both layouts, and `encode` is no
   longer called for delayed messages, which never reach the topic stream. Whether a message is
-  delayed is now decided by the sender's clock, as on the other drivers.
+  delayed is now decided by the sender's clock, as on the other drivers. Upgrading: consumers on
+  0.1 do not see delayed events this version sends to several groups. The events are kept, and
+  delivered once a consumer of the group runs this version, so upgrade consumers first.
 - `timeoutMs` now bounds the whole delivery: an async schema and consume middleware as well as
   the handler. One that never finished used to hold its slot and extend its lease for good. A
   schema that runs out of time is retried like a slow handler, not dead-lettered as invalid.
+  `next()` still rejects with `HandlerTimeoutError` in consume middleware, but the attempt has
+  failed by then: middleware can no longer turn a timeout into a success or another error. The
+  error's text is now `Handling timed out after … ms`.
 - AsyncAPI: two contracts on one topic, a group name that breaks the naming rules and the group
   `dlq` in `consumes` now throw a `TypeError` instead of producing a wrong document, also without
   a driver. Dead-letter channels require only the `bk-dead-letter-*` headers, since an invalid
   message may lack the CloudEvents ones; `bk-requeued-from` is described. A `Date` in a schema
   is written as JSON does, and a cyclic schema throws instead of overflowing the stack.
-- NATS: a message another client sent close to `max_payload` is dead-lettered without the
-  `bk-dead-letter-*` headers that do not fit, instead of coming back forever. A dead letter whose
+- NATS: a message another client sent close to `max_payload` is dead-lettered without the headers
+  that do not fit, instead of coming back forever. A dead letter whose
   publish outlasts the lease is no longer acknowledged, which could have removed the copy the
   server had redelivered to another consumer.
 

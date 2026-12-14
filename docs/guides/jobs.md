@@ -104,7 +104,7 @@ The handler gets the validated payload and a context:
 | `maxAttempts` | The worker's limit.                                                  |
 | `headers`     | All message headers.                                                 |
 | `event`       | The CloudEvents envelope: `id`, `source`, `type`, `time`, `subject`. |
-| `signal`      | Aborts on the handler timeout and when shutdown runs out of time.    |
+| `signal`      | Aborts when `timeoutMs` or the time for shutdown runs out.           |
 
 Returning settles the job. Throwing retries it; see
 [Retries and dead letters](./retries-and-dead-letters.md). Everything a send or a worker can
@@ -145,13 +145,13 @@ await bus.enqueue(sendEmail, welcomeEmail('ada@example.com'));
 
 ### Options
 
-| Option        | Default                                                  | Meaning                                                            |
-| ------------- | -------------------------------------------------------- | ------------------------------------------------------------------ |
-| `concurrency` | 1                                                        | Handlers running at once (the driver's `maxInFlight`).             |
-| `maxAttempts` | 5                                                        | Deliveries per job, the first one included.                        |
-| `backoff`     | exponential, 1 s → 5 min                                 | Delay before a retry.                                              |
-| `timeoutMs`   | 30 000                                                   | Handler timeout. Aborts `ctx.signal` and counts as a failure.      |
-| `leaseMs`     | `timeoutMs + 30 000`, at most the driver's `lease.maxMs` | How long the broker waits before giving the job to another worker. |
+| Option        | Default                                                  | Meaning                                                                                                     |
+| ------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `concurrency` | 1                                                        | Handlers running at once (the driver's `maxInFlight`).                                                      |
+| `maxAttempts` | 5                                                        | Deliveries per job, the first one included.                                                                 |
+| `backoff`     | exponential, 1 s → 5 min                                 | Delay before a retry.                                                                                       |
+| `timeoutMs`   | 30 000                                                   | Time for one delivery: schema, consume middleware and handler. Aborts `ctx.signal` and counts as a failure. |
+| `leaseMs`     | `timeoutMs + 30 000`, at most the driver's `lease.maxMs` | How long the broker waits before giving the job to another worker.                                          |
 
 When the driver can extend leases, the worker extends the lease every `leaseMs / 2` while the
 handler runs, so a long handler does not lose its job. When it cannot, `leaseMs` must be longer

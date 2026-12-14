@@ -80,13 +80,14 @@ As of November 2026, from the providers' documentation. Only self-hosted Redis i
 
 Every key of a topic carries the topic as a hash tag, so a topic's keys live in one Cluster slot:
 
-| Key                                    | Type       | Holds                                                                    |
-| -------------------------------------- | ---------- | ------------------------------------------------------------------------ |
-| `<prefix>:{<topic>}:stream`            | stream     | Published messages; one consumer group per broker-kit group              |
-| `<prefix>:{<topic>}:g:<group>:stream`  | stream     | The group's private stream: retries and delayed messages that came due   |
-| `<prefix>:{<topic>}:g:<group>:delayed` | sorted set | The group's pending retries and `notBefore` messages, scored by due time |
-| `<prefix>:{<topic>}:delayed:<uuid>`    | hash       | A `notBefore` message waiting for several groups, stored once            |
-| `<prefix>:{<topic>}:dedup:<key>`       | string     | A `dedupKey` marker, expires after `dedupWindowMs`                       |
+| Key                                    | Type       | Holds                                                                        |
+| -------------------------------------- | ---------- | ---------------------------------------------------------------------------- |
+| `<prefix>:{<topic>}:stream`            | stream     | Published messages; one consumer group per broker-kit group                  |
+| `<prefix>:{<topic>}:g:<group>:stream`  | stream     | The group's private stream: retries and delayed messages that came due       |
+| `<prefix>:{<topic>}:g:<group>:delayed` | sorted set | The group's pending retries and `notBefore` messages, scored by due time     |
+| `<prefix>:{<topic>}:delayed:<uuid>`    | hash       | A `notBefore` message waiting for several groups, stored once                |
+| `<prefix>:{<topic>}:g:<group>:shared`  | sorted set | Keys of the messages stored once that wait for the group, scored by due time |
+| `<prefix>:{<topic>}:dedup:<key>`       | string     | A `dedupKey` marker, expires after `dedupWindowMs`                           |
 
 An entry has the fields `id` (message id), `headers` (headers as JSON), `body` (body bytes) and, in a
 private stream, `attempt` (deliveries before this copy, like the PostgreSQL column of that name). A
@@ -206,8 +207,8 @@ task again and again, cannot happen. `retry(0)` is a `release()`.
 **Delays.** A `notBefore` message goes into the delayed set of every broker-kit group that exists
 when it is published; groups of other programs on the topic stream get nothing (see the recipes for
 [FastStream](../recipes/faststream.md) and [Watermill](../recipes/watermill.md)). For one group the
-set holds the message itself; for several, the message is stored once in a hash that each set
-refers to, and the last group to move it deletes the hash. Whether a message is delayed is decided
+set holds the message itself. For several, the message is stored once in a hash, each group's
+`shared` set holds the hash's key, and the last group to move the message deletes it. Whether a message is delayed is decided
 by the sender's clock, like every driver's delays: one already due by the Redis clock is moved by
 the next consumer loop, within `pollIntervalMs`. Consumer loops move due members into the group's private stream with a script
 (`ZRANGE ... BYSCORE`, `XADD`, `ZREM` in one step, so nothing is lost or doubled between them) and
@@ -236,7 +237,7 @@ wait in a sorted set.
 
 **Stats.** `waiting` is the group's lag on both streams plus released entries; `inFlight` is what
 consumers own in the pending lists (an entry whose lease expired counts as in flight until someone
-reclaims it); `delayed` is the size of the delayed set.
+reclaims it); `delayed` is the size of the delayed and shared sets.
 
 ## Failure modes
 
