@@ -87,6 +87,7 @@ Every key of a topic carries the topic as a hash tag, so a topic's keys live in 
 | `<prefix>:{<topic>}:g:<group>:delayed` | sorted set | The group's pending retries and `notBefore` messages, scored by due time     |
 | `<prefix>:{<topic>}:delayed:<uuid>`    | hash       | A `notBefore` message waiting for several groups, stored once                |
 | `<prefix>:{<topic>}:g:<group>:shared`  | sorted set | Keys of the messages stored once that wait for the group, scored by due time |
+| `<prefix>:{<topic>}:g:<group>:lease`   | string     | `leaseMs` of the group's last consumer, read by `requeue`                    |
 | `<prefix>:{<topic>}:dedup:<key>`       | string     | A `dedupKey` marker, expires after `dedupWindowMs`                           |
 
 An entry has the fields `id` (message id), `headers` (headers as JSON), `body` (body bytes) and, in a
@@ -184,6 +185,10 @@ leaves its entries in the group's pending list until some consumer of the group 
 no consumer running nothing comes back; a consumer started later picks them up on its first read once their lease has run out.
 `extend()` re-claims the entry to the same consumer with `JUSTID`, which resets the idle time
 without counting a delivery.
+
+The lease that counts is the reader's, not the one the message was delivered with: a consumer with a
+shorter `leaseMs` takes messages from one with a longer `leaseMs`. Subscriptions of one group should
+use the same value. `requeue` reads with the lease of the dead-letter group's last consumer.
 
 **Ownership.** Each delivery remembers its consumer name and the entry's delivery counter. Every
 settle call runs a script that checks both against `XPENDING` before it changes anything. Once the

@@ -129,12 +129,12 @@ A running consumer never throws. What can go wrong goes one of two ways:
   NATS the connection's status changes): the error goes to the driver's `onError` option,
   `console.error` by default, not to the bus `onError`. Consumers carry on meanwhile.
 
-| `phase`   | What failed                                                                | What the consumer does                                                 |
-| --------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `start`   | Declaring the topic and group.                                             | Tries again with backoff.                                              |
-| `consume` | The driver's delivery stream failed or ended.                              | Reconnects: 100 ms, doubling up to 30 s, back to 100 ms on a delivery. |
-| `settle`  | `ack`, `retry`, `deadLetter` or `release` threw.                           | Releases the message; the broker redelivers it otherwise.              |
-| `process` | The core could not handle a delivery, e.g. `backoff` returned a bad delay. | Releases the message.                                                  |
+| `phase`   | What failed                                                                | What the consumer does                                                |
+| --------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `start`   | Declaring the topic and group.                                             | Tries again with backoff.                                             |
+| `consume` | The driver's delivery stream failed or ended.                              | Reconnects: 100 ms, doubling up to 5 s, back to 100 ms on a delivery. |
+| `settle`  | `ack`, `retry`, `deadLetter` or `release` threw.                           | Releases the message; the broker redelivers it otherwise.             |
+| `process` | The core could not handle a delivery, e.g. `backoff` returned a bad delay. | Releases the message.                                                 |
 
 `consumer.done` resolves when the consumer is closed and rejects only when `onError` itself
 throws, which stops that consumer. An `onError` that throws before the consumer started reading

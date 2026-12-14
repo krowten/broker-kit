@@ -17,6 +17,8 @@ Layout per topic, all keys under one hash tag `{topic}`:
   once and deleted when the last group has moved it;
 - `<prefix>:{topic}:g:<group>:shared` — the group's sorted set of keys of such messages, apart from
   `delayed`: a consumer of version 0.1 would take a key there for a message and lose it;
+- `<prefix>:{topic}:g:<group>:lease` — the `leaseMs` of the group's last consumer, for a reader
+  with `keepGroupLease`;
 - `<prefix>:{topic}:dedup:<key>` — dedup markers with a TTL.
 
 On a Redis Cluster a dead-letter topic's keys carry its source topic's hash tag instead,

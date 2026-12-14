@@ -426,17 +426,19 @@ export function nats(options: NatsOptions): Driver {
 			}
 			throw error;
 		}
-		const ackWait = sub.leaseMs * NS_PER_MS;
-		// The last consumer to subscribe sets the lease of the whole group.
-		if (info.config.ack_wait !== ackWait)
-			await jsm.consumers.update(stream, durable, { ack_wait: ackWait });
+		// AckWait is the lease of the whole group, also of deliveries already out: the last consumer to
+		// subscribe sets it, unless it asked to keep the group's.
+		const groupLeaseMs = (info.config.ack_wait ?? 0) / NS_PER_MS;
+		const leaseMs = (sub.keepGroupLease && groupLeaseMs) || sub.leaseMs;
+		if (groupLeaseMs !== leaseMs)
+			await jsm.consumers.update(stream, durable, { ack_wait: leaseMs * NS_PER_MS });
 		const consumer = await js.consumers.get(stream, durable);
 
 		// Where this driver thinks the server's lease ends. A late settle must not touch the copy the
 		// server redelivered after the lease expired: JetStream accepts an ack of an older delivery and
 		// it would remove the new one. The margin covers network delay between the server's clock start
 		// and ours.
-		const margin = Math.min(Math.round(sub.leaseMs / 10), 250);
+		const margin = Math.min(Math.round(leaseMs / 10), 250);
 		type Held = { settled: boolean; release(): Promise<void> };
 		const held = new Set<Held>();
 		let wake: (() => void) | undefined;
@@ -468,7 +470,7 @@ export function nats(options: NatsOptions): Driver {
 
 		const deliver = (msg: JsMsg): Delivery => {
 			const { id, headers } = readHeaders(msg);
-			let leaseUntil = Date.now() + sub.leaseMs - margin;
+			let leaseUntil = Date.now() + leaseMs - margin;
 			const h: Held = { settled: false, release: async () => settle(() => msg.nak()) };
 			held.add(h);
 			/** Frees the slot once, and runs `action` only while the lease is ours. */
@@ -540,7 +542,7 @@ export function nats(options: NatsOptions): Driver {
 					// working() is not confirmed and is queued while the connection is down: the lease counts
 					// as extended once the server has answered a ping sent after it.
 					await connection.flush();
-					leaseUntil = sent + sub.leaseMs - margin;
+					leaseUntil = sent + leaseMs - margin;
 				}
 			};
 		};

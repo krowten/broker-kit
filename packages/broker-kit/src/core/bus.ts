@@ -782,6 +782,8 @@ export function createBus(options: BusOptions): Bus {
 							group: DEAD_LETTER_GROUP,
 							maxInFlight: 1,
 							leaseMs: Math.min(60_000, capabilities.lease.maxMs),
+							// A dead-letter reader may hold a letter for longer than that.
+							keepGroupLease: true,
 							deadLetterTopic: topic
 						},
 						controller.signal

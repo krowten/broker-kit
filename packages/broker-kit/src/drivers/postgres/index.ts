@@ -87,7 +87,7 @@ const UNDEFINED_TABLE = '42P01';
 const UNDEFINED_FUNCTION = '42883';
 const UNDEFINED_SCHEMA = '3F000';
 /** Longest wait between attempts while the database keeps failing: a poll, a LISTEN reconnect. */
-const MAX_RETRY_WAIT_MS = 10_000;
+const MAX_RETRY_WAIT_MS = 5000;
 /** Room a message leaves for the dead-letter headers, as the core keeps it (core/bus.ts). */
 const DEAD_LETTER_HEADROOM = 2048;
 

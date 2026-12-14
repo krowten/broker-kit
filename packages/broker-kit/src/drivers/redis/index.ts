@@ -11,6 +11,8 @@
  *   once and deleted when the last group has moved it;
  * - `<prefix>:{topic}:g:<group>:shared` — the group's sorted set of keys of such messages, apart from
  *   `delayed`: a consumer of version 0.1 would take a key there for a message and lose it;
+ * - `<prefix>:{topic}:g:<group>:lease` — the `leaseMs` of the group's last consumer, for a reader
+ *   with `keepGroupLease`;
  * - `<prefix>:{topic}:dedup:<key>` — dedup markers with a TTL.
  *
  * On a Redis Cluster a dead-letter topic's keys carry its source topic's hash tag instead,
@@ -487,7 +489,15 @@ export function redis(options: RedisOptions): Driver {
 			}
 			return topicStream(base(sub.deadLetterTopic));
 		};
-		const leaseMs = String(Math.min(Math.max(Math.ceil(sub.leaseMs), 0), Number.MAX_SAFE_INTEGER));
+		let leaseMs = String(Math.min(Math.max(Math.ceil(sub.leaseMs), 0), Number.MAX_SAFE_INTEGER));
+		// CLAIM takes whatever was idle for the reader's own lease, also from a consumer with a longer
+		// one. So consumers leave theirs here for a reader that must not do that.
+		const leaseKey = `${b}:g:${group}:lease`;
+		if (sub.keepGroupLease) {
+			leaseMs = (await send<string | null>(leaseKey, ['GET', leaseKey])) ?? leaseMs;
+		} else {
+			await send(leaseKey, ['SET', leaseKey, leaseMs]);
+		}
 		const consumer = crypto.randomUUID();
 
 		// On a cluster the reader is a plain connection to the primary of the topic's slot.

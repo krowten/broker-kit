@@ -29,7 +29,7 @@ Every export of `broker-kit/postgres` with its types is in the [API reference](.
 | ---------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pool`           | required        | A `pg.Pool`.                                                                                                                                                                                   |
 | `schema`         | `broker_kit`    | Schema that holds the tables. Created by `ensure`. Letters, digits and `_`, not starting with a digit, at most 63 characters.                                                                  |
-| `pollIntervalMs` | `1000`          | How often an idle consumer looks for work even without a notification. It is a safety net, not the main wake-up. While the database keeps failing, the wait doubles up to 10 s.                |
+| `pollIntervalMs` | `1000`          | How often an idle consumer looks for work even without a notification. It is a safety net, not the main wake-up. While the database keeps failing, the wait doubles up to 5 s.                 |
 | `dedupWindowMs`  | 24 hours        | How long a `dedupKey` is remembered.                                                                                                                                                           |
 | `notify`         | `true`          | Wake consumers with `LISTEN/NOTIFY`. With `false` the driver neither listens nor notifies; see [below](#listennotify-and-pgbouncer).                                                           |
 | `onError`        | `console.error` | Called with errors the `LISTEN` connection and the driver's background queries recover from (a dropped connection, for example). They never reach the bus `onError`: pass your logger to both. |
@@ -291,7 +291,7 @@ the schema name (`broker_kit` by default), so drivers on different schemas of on
 wake each other. Every publish, retry, release and dead letter is followed by a `NOTIFY` whose
 payload is only the schema, topic and group (far below the 8000-byte limit); consumers of that
 group then claim at once, or set a timer for a message due later. If the connection drops, the driver reconnects (waiting 1 s, then twice as long after each failure, up to
-10 s) and every consumer polls immediately. Polling every `pollIntervalMs` covers whatever a
+5 s) and every consumer polls immediately. Polling every `pollIntervalMs` covers whatever a
 notification missed.
 
 Size the pool for it: at least one connection for `LISTEN` plus one per consumer that is claiming or

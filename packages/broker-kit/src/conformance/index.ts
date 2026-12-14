@@ -657,6 +657,31 @@ export async function conformanceScenarios(options: ConformanceOptions): Promise
 	);
 
 	add(
+		'a reader with keepGroupLease does not shorten the lease of another consumer',
+		async (s) => {
+			const [driverA, driverB] = [await s.driver(), await s.driver()];
+			const [topic, group] = [topicName(), groupName()];
+			await ensure(driverA, topic, group);
+			const [held, next] = [message(topic), message(topic)];
+			await driverA.publish([held]);
+			const readerA = s.consume(driverA, subscription(topic, group, { maxInFlight: 1 }));
+			const first = await readerA.take();
+			const readerB = s.consume(
+				driverB,
+				subscription(topic, group, { leaseMs, maxInFlight: 2, keepGroupLease: true })
+			);
+			await driverA.publish([next]);
+			const other = await readerB.take();
+			assertEqual(other.id, next.id, 'id of the message nobody holds');
+			await other.ack();
+			// Long enough for a lease of `leaseMs` to run out and for the backend to notice.
+			await readerB.expectNothing(leaseMs * 2.5);
+			await first.ack();
+		},
+		timerOnly
+	);
+
+	add(
 		'extend keeps a delivery from being redelivered',
 		async (s) => {
 			const [driverA, driverB] = [await s.driver(), await s.driver()];

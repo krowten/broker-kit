@@ -188,7 +188,7 @@ process.on('SIGTERM', () => void bus.close());
 
 A dropped broker connection does not stop a worker. When the driver's delivery stream fails or
 ends while the worker is not closing, the worker reports the error and reconnects, waiting 100 ms
-before the first retry, then twice as long each time up to 30 s. The wait goes back to 100 ms
+before the first retry, then twice as long each time up to 5 s. The wait goes back to 100 ms
 once a delivery comes through. Jobs whose handlers are already running finish normally, and they
 keep their `concurrency` slots, so the new stream never runs more handlers than allowed.
 
@@ -201,7 +201,7 @@ same way). What is lost without an error:
 
 - **Events** published after that, until each subscriber has reconnected and declared its group
   again: the topic exists, the group does not, and an event without groups is dropped while
-  `publish` resolves. A subscriber reconnects within its backoff (up to 30 s).
+  `publish` resolves. A subscriber reconnects within its backoff (up to 5 s).
 - **Jobs**, when the broker lost a queue but kept its exchange (RabbitMQ, a queue deleted by
   hand): `enqueue` resolves and the broker drops the job until the worker reconnects. When the
   whole topology is gone, the next `enqueue` declares the job's group, and jobs wait for the

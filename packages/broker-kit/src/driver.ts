@@ -59,6 +59,14 @@ export type Subscription = {
 	 */
 	leaseMs: number;
 	/**
+	 * Set for a reader that joins a group for a moment (`requeue`): it must not shorten the leases
+	 * of the group's other consumers. Matters where one lease covers the whole group: such a driver
+	 * reads with the lease the group's last consumer without this flag asked for, and with `leaseMs`
+	 * or the group's initial lease when there was none. Where each delivery has a lease of its own,
+	 * there is nothing to do.
+	 */
+	keepGroupLease?: boolean;
+	/**
 	 * Where `Delivery.deadLetter` moves messages. Computed by the core with `deadLetterTopic`.
 	 * When the subscription reads a dead-letter topic itself, this is that same topic and the core
 	 * never calls `deadLetter`.

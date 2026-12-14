@@ -394,8 +394,13 @@ describe('retries and dead letters', () => {
 	test('requeue also moves letters that stats count as in flight or delayed', async () => {
 		// As NATS reports letters a failed dead-letter handler already saw, and Redis its retries.
 		const inner = memory();
+		const keepGroupLease: Record<string, boolean | undefined> = {};
 		const driver: Driver = {
 			...inner,
+			consume: (sub, signal) => {
+				keepGroupLease[sub.group] = sub.keepGroupLease;
+				return inner.consume(sub, signal);
+			},
 			stats: async (topic, group) => {
 				const { waiting, inFlight = 0, delayed = 0 } = await inner.stats!(topic, group);
 				return { waiting: 0, inFlight: waiting + inFlight - 1, delayed: delayed + 1 };
@@ -424,6 +429,8 @@ describe('retries and dead letters', () => {
 		healthy = true;
 		expect(await b.deadLetters(sendEmail).requeue()).toBe(3);
 		await until(() => handled.length === 3);
+		// Only requeue's own reader leaves the group's lease alone.
+		expect(keepGroupLease).toEqual({ [JOB_GROUP]: undefined, dlq: true });
 	});
 
 	test('a requeued event goes back to the failed group only', async () => {

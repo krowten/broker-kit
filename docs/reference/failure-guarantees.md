@@ -90,9 +90,11 @@ measured:
 | The same, with the old connections left dead        | first job 0.5 to 3 s after the network came back                              |
 | Producer silently cut off for 60 s                  | first job 0.2 to 3.2 s after the network came back                            |
 
-A worker reconnects with a backoff that starts at 100 ms and doubles up to 30 s (see
+A worker reconnects with a backoff that starts at 100 ms and doubles up to 5 s (see
 [Connection errors](../guides/jobs.md#connection-errors)), so after a long outage the first attempt
-after recovery can be up to 30 s away.
+after recovery is at most 5 s away. The rest of the 30 s is for what stands in between: PgBouncer
+keeps refusing logins for a while after the database is back (`server_login_retry`, 15 s by default;
+the stand saw 23 s).
 
 A delivery that was on its way to a worker when the connection broke may come back only after its
 lease: up to `leaseMs` later (`AckWait` on NATS). It is late, with one attempt more, not lost.

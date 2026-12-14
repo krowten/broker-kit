@@ -78,8 +78,12 @@ export type ConsumerErrorHandler = (error: unknown, context: ConsumerErrorContex
 /** The longest delay `setTimeout` takes; above it, timers fire at once. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** Reconnect delay after a driver error: doubles from the first value up to the second. */
-const RECONNECT_MS = [100, 30_000] as const;
+/**
+ * Reconnect delay after a driver error: doubles from the first value up to the second. The ceiling
+ * leaves room in the 30 s a worker has to recover (docs/reference/failure-guarantees.md): PgBouncer
+ * alone may refuse logins for more than 20 s after the database is back.
+ */
+const RECONNECT_MS = [100, 5000] as const;
 
 function assertCount(name: string, value: number): void {
 	if (!Number.isInteger(value) || value < 1) {

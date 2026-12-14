@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- A worker that lost the broker now waits at most 5 s between attempts to reconnect, not 30 s, so it
+  is back within the 30 s the docs promise, also behind PgBouncer. The PostgreSQL driver's own
+  waits stop at 5 s instead of 10 s.
+- NATS and Redis: `requeue` no longer shortens the leases of a running dead-letter consumer to 60 s,
+  which could hand a letter it was still handling to `requeue` as well. On NATS the group also kept
+  the shorter `AckWait` afterwards. On Redis this takes effect once the dead-letter consumer runs
+  this version too. For driver authors: `Subscription.keepGroupLease`, optional, with a conformance
+  scenario.
+
 ## 0.2.0
 
 - PostgreSQL: the SQL functions `publish` and `enqueue` check their input by the library's rules.

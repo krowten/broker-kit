@@ -243,7 +243,7 @@ call while the others may already be stored.
 - Topic and group names follow `assertName`; the stream name is at most 255 characters.
 - A server allows 1000 consumers per stream by default (2.15): one per group plus `_sched`.
 - The last `consume` call of a group sets its `AckWait`; subscriptions of one group should use the
-  same `leaseMs`.
+  same `leaseMs`. `requeue` leaves the `AckWait` of the dead-letter group as it is.
 - Deleting a stream or consumer by hand loses the messages in it. A consumer that is missing makes
   `consume` throw until `ensure` runs again.
 - A group that nobody reads keeps every message published after it was created.

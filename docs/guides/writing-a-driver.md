@@ -93,7 +93,9 @@ A delivery is one message handed to one group. Its identity is the pair of messa
     take a `maxInFlight` slot from messages that are ready now.
 11. **Leases.** With `lease.kind: 'timer'`, a delivery left unsettled for `leaseMs` goes to another
     consumer of the group, and `extend()` restarts the lease. With `lease.kind: 'connection'`, it
-    comes back when the consumer's connection or channel goes away.
+    comes back when the consumer's connection or channel goes away. Where one lease covers the whole
+    group, a subscription with `keepGroupLease` (the core sets it for `requeue`) reads with the lease
+    the group already has instead of setting its own.
 12. **Late settles are harmless.** Settling after the lease expired does not throw and does not
     touch the copy that was redelivered meanwhile: a late `ack` does not remove it, a late `retry`
     does not duplicate it, a late `deadLetter` does not put it in the dead-letter topic.
