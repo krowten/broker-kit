@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - PostgreSQL: the SQL functions `publish` and `enqueue` check their input by the library's rules.
   They reject header names and values `bus.enqueue` rejects, a `source`, `subject`, `id` or
