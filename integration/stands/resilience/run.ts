@@ -1018,6 +1018,8 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 			const after = Math.min(...resumed) - healthyAt;
 			if (after > RECOVERY_MS)
 				problems.push(`first job ${(after / 1000).toFixed(1)} s after the fault ended`);
+			else if (downAtStart)
+				notes.push(`first job ${(after / 1000).toFixed(1)} s after the broker was up`);
 		}
 		if (durationMs) {
 			const after = all.filter((r) => r.start >= liftedAt).map((r) => r.start);
