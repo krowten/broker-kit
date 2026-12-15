@@ -11,7 +11,7 @@ Every option is typed in the [API reference](../api/broker-kit/asyncapi.md).
 ## What is generated
 
 - One channel per contract, with the topic as its address (with a driver, the broker address).
-- One message per contract: the payload JSON Schema, the contract's `description`, `contentType: application/json`, and a header schema for the [CloudEvents headers](../reference/message-format.md) (`ce-specversion`, `ce-id`, `ce-source`, `ce-type`, `ce-time`, `ce-subject`, `content-type`, `traceparent`, `tracestate`), and `bk-requeued-from`, which a requeued dead letter carries.
+- One message per contract: the payload JSON Schema, the contract's `description`, `contentType: application/json`, and a header schema for the [CloudEvents headers](../reference/message-format.md) (`ce-specversion`, `ce-id`, `ce-source`, `ce-type`, `ce-time`, `ce-subject`, `content-type`, `traceparent`, `tracestate`), and `bk-requeued-from`, which a requeued dead letter carries. With a driver the headers have the names the broker carries, see [below](#broker-addresses-and-bindings).
 - Operations: a job gets a `send` and a `receive` operation. An event gets a `send` operation, plus one `receive` operation for every `{ contract, group }` you list in `consumes`.
 - For each `receive` operation, a dead-letter channel (`<topic>.<group>.dlq`) with the same payload and the `bk-dead-letter-*` headers. Only those are required there: a letter with reason `invalid-message` holds the headers and body as they were received, which may lack the CloudEvents attributes or break the payload schema. On NATS a letter at the edge of `max_payload` may lack some of the `bk-dead-letter-*` headers as well.
 
@@ -118,13 +118,21 @@ and its `receive` operation for the group `billing`:
 
 Two things to know when reading the document:
 
-- **Header names.** The message `headers` schema uses the library's names (`ce-id`,
-  `content-type`...). On RabbitMQ they travel under the names of the CloudEvents AMQP binding
-  (`cloudEvents_id`, the `content-type` property), on NATS under those of the CloudEvents NATS
-  binding (`ce-datacontenttype` instead of `content-type`, values percent-encoded); see
-  [Message format](../reference/message-format.md). The schema also describes what broker-kit
+- **Header names.** Without a driver, the message `headers` schema uses the library's names
+  (`ce-id`, `content-type`...), which is what PostgreSQL and Redis store. With a driver it uses the
+  names the broker carries:
+  - RabbitMQ, the CloudEvents AMQP binding: application properties `cloudEvents_id`,
+    `cloudEvents_type`...; the content type is the AMQP `content-type` property, so it is not in
+    the schema (the message's `contentType` says it). In a dead-letter channel the
+    `bk-dead-letter-*` fields are message annotations, `x-opt-bk-dead-letter-reason` and so on,
+    not application properties.
+  - NATS, the CloudEvents NATS binding: `ce-datacontenttype` instead of `content-type`. The
+    values of `ce-*` headers are percent-encoded on the wire, which the schema does not show.
+
+  See [Message format](../reference/message-format.md). The schema also describes what broker-kit
   sends (`application/json`, a UUIDv7 `ce-id`), which is stricter than what it accepts: any
   `application/json` or `+json` content type and any unique id.
+
 - **Dead letters.** Every group's dead-letter topic has a channel, but no `receive` operation:
   read dead letters with `bus.deadLetters(...)`, which takes care of the `dlq` group.
 - **Redis keys.** The curly braces in a Redis address are the Cluster hash tag, part of the key, not

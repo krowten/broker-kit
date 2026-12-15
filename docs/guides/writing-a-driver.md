@@ -53,7 +53,8 @@ export function myDriver(client: MyClient): Driver {
 - `stats` is optional: `waiting`, `inFlight` and `delayed` counters for one group. Leave out a
   counter the backend cannot provide.
 - `describe` is optional: the broker's names and bindings for one topic (and group), as a
-  `ChannelDescription`. `generateAsyncApi` calls it; without it, generating a document for your
+  `ChannelDescription`. If your driver carries headers under other names than the library's,
+  return `headerName` too, so the document's header schema shows the names on the wire. `generateAsyncApi` calls it; without it, generating a document for your
   driver fails with `The … driver does not describe its broker names (it has no describe)`.
 - `close` stops the driver and closes what it opened itself. Clients the user passed in stay open.
   A settle (`ack`, `retry`, `deadLetter`, `release`, `extend`) called after `close` resolves and

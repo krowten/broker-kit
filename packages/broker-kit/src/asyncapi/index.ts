@@ -92,6 +92,19 @@ const DEAD_LETTER_HEADERS = {
 	[LIBRARY_HEADERS.deadLetterAt]: string({ format: 'date-time' })
 };
 
+/** The header schema under the names a backend uses on the wire. */
+function wireHeaders(schema: JsonSchema, rename?: (name: string) => string | null): JsonSchema {
+	if (!rename) return schema;
+	const properties = Object.entries(schema.properties as Record<string, JsonSchema>).flatMap(
+		([name, value]) => {
+			const wire = rename(name);
+			return wire === null ? [] : [[wire, value] as const];
+		}
+	);
+	const required = (schema.required as string[]).map(rename).filter((name) => name !== null);
+	return { ...schema, properties: Object.fromEntries(properties), required };
+}
+
 const nameOf = (contract: Contract) => (contract.kind === 'job' ? contract.name : contract.type);
 
 function payloadSchema(contract: Contract, override: JsonSchema | undefined): JsonSchema {
@@ -272,7 +285,8 @@ function build(
 		};
 		const addChannel = (name: string, message: JsonSchema) => {
 			const described = describe(name);
-			messages[name] = message;
+			const headers = wireHeaders(message.headers as JsonSchema, described?.headerName);
+			messages[name] = { ...message, headers };
 			channels[name] = {
 				...described?.channel,
 				address: described?.address ?? name,

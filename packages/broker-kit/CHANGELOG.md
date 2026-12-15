@@ -10,6 +10,10 @@
   the shorter `AckWait` afterwards. On Redis this takes effect once the dead-letter consumer runs
   this version too. For driver authors: `Subscription.keepGroupLease`, optional, with a conformance
   scenario.
+- AsyncAPI: with a RabbitMQ or NATS driver, the header schema uses the names those brokers carry
+  (`cloudEvents_id`, `ce-datacontenttype`, `x-opt-bk-dead-letter-*`...) instead of the library's,
+  so code generated from the document reads the right headers. For driver authors:
+  `ChannelDescription.headerName`, optional.
 
 ## 0.2.0
 

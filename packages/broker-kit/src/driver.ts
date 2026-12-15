@@ -198,6 +198,12 @@ export type ChannelDescription = {
 	channel?: AsyncApiFields;
 	/** Only with a group: bindings and extensions of that group's `receive` operation. */
 	receive?: AsyncApiFields;
+	/**
+	 * The name a header travels under on this backend, given the library's name (`ce-id`,
+	 * `content-type`, `bk-dead-letter-reason`...); `null` when it is not a header there (RabbitMQ
+	 * sends `content-type` as the AMQP property). Without it, headers keep the library's names.
+	 */
+	headerName?: (name: string) => string | null;
 };
 
 /**

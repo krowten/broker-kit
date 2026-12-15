@@ -976,6 +976,26 @@ channel?: AsyncApiFields;
 
 Bindings and extensions of the topic's channel.
 
+##### headerName?
+
+```ts
+headerName?: (name) => string | null;
+```
+
+The name a header travels under on this backend, given the library's name (`ce-id`,
+`content-type`, `bk-dead-letter-reason`...); `null` when it is not a header there (RabbitMQ
+sends `content-type` as the AMQP property). Without it, headers keep the library's names.
+
+###### Parameters
+
+###### name
+
+`string`
+
+###### Returns
+
+`string` \| `null`
+
 ##### protocol
 
 ```ts

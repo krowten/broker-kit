@@ -118,6 +118,10 @@ assert.deepEqual(doc.operations['order.placed.billing.receive']['x-nats-consumer
 	filterSubjects: ['bk.order_pplaced', 'bk.order_pplaced.g.billing']
 });
 assert.equal(doc.operations['email.send.default.receive']['x-nats-consumer'].name, 'default');
+// The header schema uses the names NATS carries: the content type is `ce-datacontenttype`.
+const natsHeaders = doc.components.messages['order.placed'].headers;
+assert.ok(natsHeaders.required.includes('ce-datacontenttype'));
+assert.ok(!('content-type' in natsHeaders.properties));
 // Describing created nothing on the server.
 const check = await connect({ servers: 'nats://localhost:4222' });
 const jsm = await jetstreamManager(check);

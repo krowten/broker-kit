@@ -184,17 +184,16 @@ const drivers: Record<string, () => Driver> = {
 	postgres: () => postgres({ pool: { query: unused, connect: unused } })
 };
 
-const withDriver = (driver: Driver) =>
-	generateAsyncApi({
-		driver,
-		info: { title: 'Shop', version: '1.0.0' },
-		servers: { main: { host: 'localhost' } },
-		contracts: [sendEmail, orderPlaced, { contract: legacy, jsonSchema: { type: 'object' } }],
-		consumes: [
-			{ contract: orderPlaced, group: 'billing' },
-			{ contract: orderPlaced, group: 'mail_out' }
-		]
-	});
+const shop = {
+	info: { title: 'Shop', version: '1.0.0' },
+	servers: { main: { host: 'localhost' } },
+	contracts: [sendEmail, orderPlaced, { contract: legacy, jsonSchema: { type: 'object' } }],
+	consumes: [
+		{ contract: orderPlaced, group: 'billing' },
+		{ contract: orderPlaced, group: 'mail_out' }
+	]
+};
+const withDriver = (driver: Driver) => generateAsyncApi({ driver, ...shop });
 
 describe('generateAsyncApi with a driver', () => {
 	test('fills in the addresses, bindings, groups and protocol of each broker', async () => {
@@ -294,6 +293,73 @@ describe('generateAsyncApi with a driver', () => {
 				receive: { action: 'receive' },
 				send: { action: 'send' }
 			}
+		});
+	});
+
+	test('header schemas use the names each broker puts on the wire', async () => {
+		const names = (doc: any, message: string) => {
+			const { properties, required } = doc.components.messages[message].headers;
+			return { properties: Object.keys(properties).sort(), required: [...required].sort() };
+		};
+		// Without a driver: the library's names.
+		const { servers: _, ...plain } = shop;
+		const library = names(generateAsyncApi(plain), 'order.placed');
+		const dlqLibrary = names(generateAsyncApi(plain), 'order.placed.mail_out.dlq');
+		const docs: Record<string, unknown> = {};
+		for (const [name, create] of Object.entries(drivers)) {
+			const doc = await withDriver(create());
+			docs[name] = [names(doc, 'order.placed'), names(doc, 'order.placed.mail_out.dlq')];
+		}
+		const deadLetter = [
+			'bk-dead-letter-at',
+			'bk-dead-letter-attempts',
+			'bk-dead-letter-error',
+			'bk-dead-letter-group',
+			'bk-dead-letter-reason'
+		];
+		const amqp = [
+			'bk-requeued-from',
+			'cloudEvents_id',
+			'cloudEvents_source',
+			'cloudEvents_specversion',
+			'cloudEvents_subject',
+			'cloudEvents_time',
+			'cloudEvents_type',
+			'traceparent',
+			'tracestate'
+		];
+		const natsNames = library.properties
+			.map((n) => (n === 'content-type' ? 'ce-datacontenttype' : n))
+			.sort();
+		expect(docs).toEqual({
+			// The content type is the AMQP property, dead-letter fields are message annotations.
+			rabbitmq: [
+				{
+					properties: amqp,
+					required: [
+						'cloudEvents_id',
+						'cloudEvents_source',
+						'cloudEvents_specversion',
+						'cloudEvents_type'
+					]
+				},
+				{
+					properties: [...amqp, ...deadLetter.map((n) => `x-opt-${n}`)].sort(),
+					required: deadLetter.map((n) => `x-opt-${n}`)
+				}
+			],
+			nats: [
+				{
+					properties: natsNames,
+					required: library.required
+						.map((n) => (n === 'content-type' ? 'ce-datacontenttype' : n))
+						.sort()
+				},
+				{ properties: [...natsNames, ...deadLetter].sort(), required: deadLetter }
+			],
+			redis: [library, dlqLibrary],
+			'redis cluster': [library, dlqLibrary],
+			postgres: [library, dlqLibrary]
 		});
 	});
 

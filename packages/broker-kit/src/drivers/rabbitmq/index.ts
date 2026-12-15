@@ -23,6 +23,7 @@ import type {
 } from '../../driver.ts';
 
 import { assertName, DEAD_LETTER_GROUP, deadLetterTopic } from '../../driver.ts';
+import { HEADER_PREFIX } from '../../message.ts';
 import { assertDurationOption } from '../options.ts';
 
 // The slice of rhea this driver calls. rhea's `Connection` satisfies it, and a user is not forced
@@ -987,6 +988,15 @@ export function rabbitmq(options: RabbitmqOptions): Driver {
 			return {
 				protocol: 'amqp',
 				protocolVersion: '1.0',
+				// As `toAmqp` lays them out; `deadLetter` adds its headers as annotations.
+				headerName: (name) =>
+					name === 'content-type'
+						? null
+						: name.startsWith(CE_HEADER)
+							? CE_PROPERTY + name.slice(CE_HEADER.length)
+							: name.startsWith(`${HEADER_PREFIX}dead-letter-`)
+								? ANNOTATION + name
+								: name,
 				// The AMQP 1.0 target `publish` sends to; AMQP 0-9-1 clients use the exchange below.
 				address: exchangeAddress(topic),
 				channel: {

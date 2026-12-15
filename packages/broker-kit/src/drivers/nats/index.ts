@@ -637,6 +637,7 @@ export function nats(options: NatsOptions): Driver {
 			return {
 				protocol: 'nats',
 				address: subject,
+				headerName: (name) => (name === 'content-type' ? CONTENT_TYPE : name),
 				channel: { 'x-nats-stream': stream },
 				...(group !== undefined && {
 					receive: {
