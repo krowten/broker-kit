@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - A worker that lost the broker now waits at most 5 s between attempts to reconnect, not 30 s, so it
   is back within the 30 s the docs promise, also behind PgBouncer. The PostgreSQL driver's own
@@ -12,8 +12,9 @@
   scenario.
 - AsyncAPI: with a RabbitMQ or NATS driver, the header schema uses the names those brokers carry
   (`cloudEvents_id`, `ce-datacontenttype`, `x-opt-bk-dead-letter-*`...) instead of the library's,
-  so code generated from the document reads the right headers. For driver authors:
-  `ChannelDescription.headerName`, optional.
+  so code generated from the document reads the right headers. A document generated with one of
+  those drivers changes, and code generated from an earlier one has to be regenerated. For driver
+  authors: `ChannelDescription.headerName`, optional.
 
 ## 0.2.0
 
