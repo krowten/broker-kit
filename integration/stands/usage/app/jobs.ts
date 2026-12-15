@@ -86,6 +86,29 @@ assert.equal(seen?.event.subject, 'user:1');
 assert.equal(seen?.headers['ce-type'], 'audit.log');
 assert.equal(seen?.id, seen?.event.id);
 
+// The same contract with TypeBox, through typebox-standard-schema.
+// #region jobs-typebox
+import { Type } from 'typebox-standard-schema';
+
+const resizeImage = defineJob({
+	name: 'image.resize',
+	schema: Type.Object({
+		url: Type.String({ format: 'uri' }),
+		width: Type.Integer({ minimum: 1 }),
+		format: Type.Enum(['webp', 'png'], { default: 'webp' })
+	})
+});
+// #endregion
+
+const resized: { url: string; width: number; format: 'webp' | 'png' }[] = [];
+bus.work(resizeImage, async (job) => void resized.push(job));
+await bus.enqueue(resizeImage, { url: 'https://example.com/a.jpg', width: 640 });
+await until(() => resized.length === 1, 'the TypeBox job');
+assert.deepEqual(resized[0], { url: 'https://example.com/a.jpg', width: 640, format: 'webp' });
+await assert.rejects(bus.enqueue(resizeImage, { url: 'https://example.com/a.jpg', width: 0 }), {
+	name: 'ValidationError'
+});
+
 // A message prepared for a transaction is validated and built, not sent.
 const prepared = await bus.prepare(sendEmail, payload);
 assert.equal(prepared.topic, 'email.send');

@@ -61,13 +61,13 @@ The Markdown sources live in [`docs`](docs/index.md):
 
 ## Repository layout
 
-| Path                  | What                                                            |
-| --------------------- | --------------------------------------------------------------- |
-| `packages/broker-kit` | The library: one npm package, one subpath per driver            |
-| `docs`                | The documentation, plain Markdown                               |
-| `site`                | Builds `docs` into the website (svelte-edda, TypeDoc)           |
-| `integration`         | The integration stand: the packed library on Node, real brokers |
-| `compose.yaml`        | PostgreSQL, RabbitMQ, NATS and Redis for local development      |
+| Path                  | What                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------- |
+| `packages/broker-kit` | The library: one npm package, one subpath per driver                                            |
+| `docs`                | The documentation, plain Markdown                                                               |
+| `site`                | Builds `docs` into the website ([svelte-edda](https://krowten.github.io/svelte-edda/), TypeDoc) |
+| `integration`         | The integration stand: the packed library on Node, real brokers                                 |
+| `compose.yaml`        | PostgreSQL, RabbitMQ, NATS and Redis for local development                                      |
 
 ## Development
 

@@ -30,6 +30,27 @@ output type (here `retries` is optional when sending and always present in the h
 payload travels as JSON, so it must survive `JSON.stringify` and validate again on arrival: use
 ISO strings rather than `Date` objects.
 
+Any library that implements Standard Schema works: [Zod](https://zod.dev),
+[Valibot](https://valibot.dev), [ArkType](https://arktype.io), or
+[TypeBox](https://github.com/sinclairzx81/typebox) through
+[`typebox-standard-schema`](https://krowten.github.io/typebox-standard-schema/). The same kind of
+contract with TypeBox:
+
+<!-- snippet: integration/stands/usage/app/jobs.ts#jobs-typebox -->
+
+```ts
+import { Type } from 'typebox-standard-schema';
+
+const resizeImage = defineJob({
+	name: 'image.resize',
+	schema: Type.Object({
+		url: Type.String({ format: 'uri' }),
+		width: Type.Integer({ minimum: 1 }),
+		format: Type.Enum(['webp', 'png'], { default: 'webp' })
+	})
+});
+```
+
 The schema runs twice: on the sender, whose output is what goes on the wire, and on the worker,
 which parses that output as its input. A transform must therefore give the same result when it
 runs on its own output: trimming or lower-casing a string is safe, `n => n * 10` multiplies twice

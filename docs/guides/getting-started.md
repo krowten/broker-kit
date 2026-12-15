@@ -15,7 +15,7 @@ registers an OpenTelemetry SDK (see [OpenTelemetry](./opentelemetry.md)). broker
 22.17+, Bun and Deno.
 
 Payloads are described with a [Standard Schema](https://standardschema.dev) validator. The examples
-use Zod; Valibot, ArkType and TypeBox (through `typebox-standard-schema`) work the same way.
+use Zod; Valibot, ArkType and TypeBox (through [`typebox-standard-schema`](https://krowten.github.io/typebox-standard-schema/)) work the same way.
 
 ## A first job
 

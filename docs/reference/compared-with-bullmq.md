@@ -10,21 +10,21 @@ question: one API over the broker you already run, with messages other languages
 
 ## At a glance
 
-|                                      | BullMQ                                                 | broker-kit                                                                |
-| ------------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------------------- |
-| Backends                             | Redis and compatible servers (Valkey, Dragonfly)       | PostgreSQL, RabbitMQ, NATS JetStream, Redis Streams, in-memory            |
-| What it moves                        | Jobs                                                   | Jobs, and events fanned out to consumer groups                            |
-| Wire format                          | BullMQ's own layout of Redis keys                      | CloudEvents 1.0 binary mode: plain headers and a JSON body                |
-| Other languages                      | A BullMQ port for Python, Elixir and PHP               | Any language with a client for the broker and a CloudEvents parser        |
-| Payload validation                   | Up to you                                              | Any Standard Schema library (Zod, Valibot, TypeBox...) on both ends       |
-| Tracing                              | OpenTelemetry through the `bullmq-otel` package        | OpenTelemetry built in, W3C `traceparent` in every traced message         |
-| Contract documents                   | —                                                      | AsyncAPI 3.0 generated from the job and event definitions                 |
-| Retries and dead letters             | Retries with backoff; failed jobs stay in a failed set | Retries with backoff; a dead-letter topic per group, with requeue         |
-| Delays                               | Yes                                                    | Yes, native where the broker has them                                     |
-| Cron, priorities, rate limits, flows | Yes                                                    | Not yet                                                                   |
-| Job results and progress             | Yes                                                    | No: handlers return nothing                                               |
-| Dashboards                           | Bull Board, Taskforce.sh                               | Not yet                                                                   |
-| Maturity                             | Years in production                                    | First release (0.x), tested against real brokers and their failures in CI |
+|                                      | BullMQ                                                 | broker-kit                                                                                                                |
+| ------------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Backends                             | Redis and compatible servers (Valkey, Dragonfly)       | PostgreSQL, RabbitMQ, NATS JetStream, Redis Streams, in-memory                                                            |
+| What it moves                        | Jobs                                                   | Jobs, and events fanned out to consumer groups                                                                            |
+| Wire format                          | BullMQ's own layout of Redis keys                      | CloudEvents 1.0 binary mode: plain headers and a JSON body                                                                |
+| Other languages                      | A BullMQ port for Python, Elixir and PHP               | Any language with a client for the broker and a CloudEvents parser                                                        |
+| Payload validation                   | Up to you                                              | Any Standard Schema library (Zod, Valibot, [TypeBox](https://krowten.github.io/typebox-standard-schema/)...) on both ends |
+| Tracing                              | OpenTelemetry through the `bullmq-otel` package        | OpenTelemetry built in, W3C `traceparent` in every traced message                                                         |
+| Contract documents                   | —                                                      | AsyncAPI 3.0 generated from the job and event definitions                                                                 |
+| Retries and dead letters             | Retries with backoff; failed jobs stay in a failed set | Retries with backoff; a dead-letter topic per group, with requeue                                                         |
+| Delays                               | Yes                                                    | Yes, native where the broker has them                                                                                     |
+| Cron, priorities, rate limits, flows | Yes                                                    | Not yet                                                                                                                   |
+| Job results and progress             | Yes                                                    | No: handlers return nothing                                                                                               |
+| Dashboards                           | Bull Board, Taskforce.sh                               | Not yet                                                                                                                   |
+| Maturity                             | Years in production                                    | First release (0.x), tested against real brokers and their failures in CI                                                 |
 
 ## When BullMQ fits better
 

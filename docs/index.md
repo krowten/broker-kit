@@ -40,7 +40,8 @@ await bus.enqueue(sendEmail, { to: 'ada@example.com', subject: 'Welcome' });
 - **Standard messages.** Every message is a [CloudEvents](https://cloudevents.io) event, so a
   service written in any language can enqueue a job without this library.
 - **Typed contracts.** Payloads are described with any [Standard Schema](https://standardschema.dev)
-  validator (Zod, Valibot, ArkType, TypeBox) and checked on both ends.
+  validator (Zod, Valibot, ArkType, TypeBox through [`typebox-standard-schema`](https://krowten.github.io/typebox-standard-schema/)) and checked
+  on both ends.
 - **Retries and dead letters** with backoff, the same semantics on every broker.
 - **Tracing** through [OpenTelemetry](https://opentelemetry.io) out of the box.
 

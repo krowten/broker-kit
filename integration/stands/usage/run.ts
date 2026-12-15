@@ -26,6 +26,7 @@ const packages = [
 	'@nats-io/jetstream',
 	'redis',
 	'zod',
+	'typebox-standard-schema',
 	'hono',
 	'@hono/node-server',
 	// The programs are type-checked too: the docs copy them.

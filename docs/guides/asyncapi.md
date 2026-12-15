@@ -137,7 +137,7 @@ makes the generator throw rather than leave the addresses out silently.
 
 Payload schemas come from the [Standard JSON Schema](https://standardschema.dev/json-schema) interface (`~standard.jsonSchema`). The generator asks for the output side of the schema, which is what the sender puts on the wire (defaults filled in, see [Jobs](./jobs.md#defining-a-job)), targeting `draft-07`, the dialect AsyncAPI 3.0 uses by default.
 
-- Zod 4.2+, ArkType and TypeBox (through `typebox-standard-schema`) implement it.
+- Zod 4.2+, ArkType and TypeBox (through [`typebox-standard-schema`](https://krowten.github.io/typebox-standard-schema/)) implement it.
 - Valibot does not. Wrap the schema with `toStandardJsonSchema` from `@valibot/to-json-schema`, or use an override.
 
 ## Overrides
