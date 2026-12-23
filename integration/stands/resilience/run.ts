@@ -24,6 +24,11 @@ const RETRY_MS = 3_000;
 const MAX_ATTEMPTS = 4;
 /** A retry may start this much before its delay is over: timers and two clocks. */
 const EARLY_SLACK_MS = 100;
+/**
+ * NATS writes the times of pending deliveries to disk in whole seconds (`encodeConsumerState` in
+ * nats-server), so a retry that waited out its delay through a restart may come this much early.
+ */
+const NATS_RECOVERY_EARLY_MS = 1_000;
 /** A silent partition outlasts the clients' heartbeats: rhea's 2 × idle_time_out, the NATS ping. */
 const PARTITION_MS = 90_000;
 /** Scheduled jobs (`at`) of the cluster retry scenarios are due this long after enqueue. */
@@ -718,13 +723,22 @@ const sample = (items: string[]) =>
  * its delay (its `retry` failed with the connection, so the message returns like a crashed
  * consumer's), and an attempt may be missing before a run that started after the outage began (a
  * delivery lost with the connection before it reached the handler still counts as one).
+ * With `recoveryEarlyMs`, a retry whose delay ran through the outage may also come up to that much
+ * early, the slack of a broker that keeps its timers in coarser units than a millisecond.
  *
  * A message id that shows one attempt number twice has two copies of the message: a retry or a dead
  * letter that publishes a copy and then settles the original left both when the connection broke
  * in between. The copies retry and dead-letter on their own, so the order, delay and once-only
  * checks of such an id go to `copies`; the caller decides whether its driver documents that.
  */
-function checkRetries(all: Run[], dead: Dead[], from: number, to: number, clockEarly = false) {
+function checkRetries(
+	all: Run[],
+	dead: Dead[],
+	from: number,
+	to: number,
+	clockEarly = false,
+	recoveryEarlyMs = 0
+) {
 	const problems: string[] = [];
 	const notes: string[] = [];
 	const copies: string[] = [];
@@ -734,7 +748,8 @@ function checkRetries(all: Run[], dead: Dead[], from: number, to: number, clockE
 			.filter(([, list]) => new Set(list.map((r) => r.attempt)).size < list.length)
 			.map(([msg]) => msg)
 	);
-	const [backwards, gaps, early, lostGaps, lostEarly, skewed] = [
+	const [backwards, gaps, early, lostGaps, lostEarly, skewed, recovered] = [
+		[],
 		[],
 		[],
 		[],
@@ -751,8 +766,17 @@ function checkRetries(all: Run[], dead: Dead[], from: number, to: number, clockE
 				backwards.push(`${id}: ${prev.attempt} then ${next.attempt}`);
 			const due = prev.end + RETRY_MS * prev.attempt - EARLY_SLACK_MS;
 			if (!prev.ok && next.attempt === prev.attempt + 1 && next.start < due) {
-				const what = `${id}@${next.attempt} ${due + EARLY_SLACK_MS - next.start} ms early`;
-				(clockEarly ? skewed : prev.end >= from && prev.start <= to ? lostEarly : early).push(what);
+				const by = due + EARLY_SLACK_MS - next.start;
+				const what = `${id}@${next.attempt} ${by} ms early`;
+				const waitedThrough = from > 0 && prev.end < from && next.start >= from;
+				(clockEarly
+					? skewed
+					: prev.end >= from && prev.start <= to
+						? lostEarly
+						: waitedThrough && by <= recoveryEarlyMs
+							? recovered
+							: early
+				).push(what);
 			}
 		}
 		const okAt = list.filter((r) => r.ok).map((r) => r.attempt);
@@ -773,6 +797,11 @@ function checkRetries(all: Run[], dead: Dead[], from: number, to: number, clockE
 	if (from && waiting) notes.push(`${waiting} retries waiting at the fault`);
 	if (lostGaps.length) notes.push(`${lostGaps.length} attempts lost with the connection`);
 	if (lostEarly.length) notes.push(`${lostEarly.length} early after a retry during the outage`);
+	if (recovered.length) {
+		notes.push(
+			`${recovered.length} early by under ${recoveryEarlyMs} ms after the broker recovered`
+		);
+	}
 	// G9: the delivery time comes from the worker's clock, which is behind.
 	if (skewed.length) notes.push(`${skewed.length} retries early by the worker's clock`);
 	if (copied.size)
@@ -1056,7 +1085,14 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 		if (mode) {
 			const checked = clock
 				? checkRetries(all, await deadLetters(out), 0, 0, clientClock.has(driver))
-				: checkRetries(all, await deadLetters(out), faultAt, healthyAt);
+				: checkRetries(
+						all,
+						await deadLetters(out),
+						faultAt,
+						healthyAt,
+						false,
+						driver.startsWith('nats') ? NATS_RECOVERY_EARLY_MS : 0
+					);
 			problems.push(...checked.problems);
 			notes.push(...checked.notes);
 			copies.push(...checked.copies);

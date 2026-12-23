@@ -164,8 +164,11 @@ schedule. Two caveats:
 - A group created after the schedule was written but before it fires does receive the message.
 
 `maxDelayMs` is 7 days for both `notBefore` and `retry`. A delayed `retry` is a server-side redelivery timer, not a stored
-message. It survives a restart of a single server: in the integration stand, 53 retries waiting out
-their delay through a restart all arrived, none early, with their attempt numbers intact. It also
+message. It survives a restart of a single server, with one catch: the server writes the times of
+pending deliveries to disk in whole seconds, so after a restart a retry still waiting out its delay
+may come up to 1 s early, and a lease may end up to 1 s sooner. In the integration stand, 60 to 70
+retries waiting out their delay through a restart all arrived with their attempt numbers intact; in
+some runs part of them came 0.2 to 0.7 s early. It also
 survives a leader change in a three-node cluster with `replicas: 3`: when the node that led the
 group's consumer was killed, the 70 retries waiting out their delay all arrived, none early, though
 some came up to 3.3 s late. Killing the stream's leader delayed nothing. A schedule, being a stored

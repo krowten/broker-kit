@@ -159,6 +159,9 @@ time is already past, it is delivered at once. A wrong clock can only move it:
 - **Retry delays and leases** are measured by the broker's clock on PostgreSQL and Redis, and by the
   server on NATS, which gets a relative delay. On RabbitMQ a retry gets an absolute time from the
   worker's clock: in the stand, with the worker's clock 30 s behind, every retry came at once.
+- **A NATS restart** rounds the times of pending deliveries down to whole seconds: a retry that
+  waited out its delay through the restart may come up to 1 s early, and a lease may end up to 1 s
+  sooner. See [NATS](../drivers/nats.md#delays).
 
 Keep the clocks in sync with NTP. See [Limitations](./limitations.md#all-drivers).
 
