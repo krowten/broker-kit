@@ -460,6 +460,9 @@ The runner builds and packs `packages/broker-kit` into `.work/` and runs each st
 tarball. A stand that needs services starts them under its own compose project and removes them,
 volumes included, when it ends; every service keeps `restart: "no"`.
 
+CI runs `install` on every push. The other stands run on every push to `main` that touches the
+library, the stands or the lockfile, every Monday (broker images, client releases and runner images
+change without a commit here) and before a release.
+
 Planned as the stands grow: a local registry once there is more than one package to install
-together, a run log in `runs/` with the installed versions, and CI that runs `install` on every push
-and the rest nightly and before a release.
+together, and a run log in `runs/` with the installed versions.

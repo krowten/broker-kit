@@ -1,10 +1,21 @@
 name: Integration
 
-# The stands that need brokers: by hand, and before every release (release.yml calls this workflow
-# and stages nothing unless every stand passes). `install` runs on every push in ci.yml.
+# The stands that need brokers: on every push to main that touches the library or the stands, once a
+# week for what changes outside the repository (broker images, client releases, runner images), by
+# hand, and before every release (release.yml calls this workflow and stages nothing unless every
+# stand passes). `install` runs on every push in ci.yml.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/broker-kit/**'
+      - 'integration/**'
+      - 'compose.yaml'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/integration.yml'
   schedule:
-    - cron: '17 3 * * *'
+    - cron: '17 3 * * 1'
   workflow_dispatch:
   workflow_call:
 
