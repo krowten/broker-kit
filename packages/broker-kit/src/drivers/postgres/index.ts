@@ -384,38 +384,41 @@ function sql(schema: string) {
 		nextWake: `
 			SELECT extract(epoch FROM (min(visible_at) - now()))::float8 * 1000 AS ms
 			FROM ${s}.messages WHERE topic = $1 AND grp = $2 AND visible_at > now()`,
-		ack: `DELETE FROM ${s}.messages WHERE seq = $1 AND attempt = $2`,
+		// A settle names the message as well as the row: a promoted replica that missed the last commits,
+		// or a database restored from a backup, hands the same `seq` out again to other messages.
+		ack: `DELETE FROM ${s}.messages WHERE seq = $1 AND attempt = $2 AND id = $3`,
 		retry: `
 			WITH u AS (
 				UPDATE ${s}.messages
-				SET visible_at = now() + make_interval(secs => $3::float8 / 1000), claimed = false
-				WHERE seq = $1 AND attempt = $2 RETURNING topic, grp
+				SET visible_at = now() + make_interval(secs => $4::float8 / 1000), claimed = false
+				WHERE seq = $1 AND attempt = $2 AND id = $3 RETURNING topic, grp
 			)
 			${keys('u')}`,
 		release: `
 			WITH u AS (
 				UPDATE ${s}.messages m SET visible_at = now(), claimed = false
-				FROM unnest($1::bigint[], $2::integer[]) AS t(seq, attempt)
-				WHERE m.seq = t.seq AND m.attempt = t.attempt RETURNING m.topic, m.grp
+				FROM unnest($1::bigint[], $2::integer[], $3::text[]) AS t(seq, attempt, id)
+				WHERE m.seq = t.seq AND m.attempt = t.attempt AND m.id = t.id RETURNING m.topic, m.grp
 			)
 			${keys('u')}`,
 		// Delete and insert in one statement: either both happen or neither. A stale delivery
 		// deletes nothing, so it inserts nothing.
 		deadLetter: `
 			WITH d AS (
-				DELETE FROM ${s}.messages WHERE seq = $1 AND attempt = $2 RETURNING id, headers, body
+				DELETE FROM ${s}.messages WHERE seq = $1 AND attempt = $2 AND id = $3
+				RETURNING id, headers, body
 			), ins AS (
 				INSERT INTO ${s}.messages (topic, grp, id, headers, body)
-				SELECT $3, '${DEAD_LETTER_GROUP}', id,
+				SELECT $4, '${DEAD_LETTER_GROUP}', id,
 					-- headers another program broke (JSON null, an array) do not take the new ones with them
-					(CASE jsonb_typeof(headers) WHEN 'object' THEN headers ELSE '{}' END) || $4::jsonb, body
+					(CASE jsonb_typeof(headers) WHEN 'object' THEN headers ELSE '{}' END) || $5::jsonb, body
 				FROM d
 				RETURNING topic, grp
 			)
 			${keys('ins')}`,
 		extend: `
-			UPDATE ${s}.messages SET visible_at = now() + make_interval(secs => $3::float8 / 1000)
-			WHERE seq = $1 AND attempt = $2 AND claimed AND visible_at > now()`,
+			UPDATE ${s}.messages SET visible_at = now() + make_interval(secs => $4::float8 / 1000)
+			WHERE seq = $1 AND attempt = $2 AND id = $3 AND claimed AND visible_at > now()`,
 		stats: `
 			SELECT count(*) FILTER (WHERE visible_at <= now())::int AS waiting,
 				count(*) FILTER (WHERE visible_at > now() AND claimed)::int AS in_flight,
@@ -506,11 +509,11 @@ export type PublishInOptions = {
  * 	await client.query('INSERT INTO orders (id, total) VALUES ($1, $2)', [orderId, total]);
  * 	await publishIn(client, [message], { schema: 'broker_kit' });
  * 	await client.query('COMMIT');
- * } catch (error) {
- * 	await client.query('ROLLBACK');
- * 	throw error;
- * } finally {
  * 	client.release();
+ * } catch (error) {
+ * 	// Closes the connection, which rolls back: it may be broken, or lead to a server gone read-only.
+ * 	client.release(true);
+ * 	throw error;
  * }
  * ```
  */
@@ -611,6 +614,21 @@ export function postgres(options: PostgresOptions): Driver {
 			code === UNDEFINED_TABLE || code === UNDEFINED_FUNCTION || code === UNDEFINED_SCHEMA;
 		if (gone) schemaReady = undefined;
 		return gone;
+	};
+	/** Clients that already have the listener of `borrow`: the pool hands the same ones out again. */
+	const guarded = new WeakSet<PgClient>();
+	/**
+	 * A client for a transaction. `pg` rejects the running query when the connection breaks and also
+	 * emits `error` on the client, which ends the process when nobody listens; the pool only listens
+	 * while the client is idle.
+	 */
+	const borrow = async () => {
+		const client = await pool.connect();
+		if (!guarded.has(client)) {
+			guarded.add(client);
+			client.on('error', () => {});
+		}
+		return client;
 	};
 	const track = <T>(promise: Promise<T>): Promise<T> => {
 		pending.add(promise);
@@ -737,7 +755,7 @@ export function postgres(options: PostgresOptions): Driver {
 
 	const setupSchema = async () => {
 		if (await upToDate()) return;
-		const client = await pool.connect();
+		const client = await borrow();
 		let failed = false;
 		try {
 			await client.query('BEGIN');
@@ -762,7 +780,7 @@ export function postgres(options: PostgresOptions): Driver {
 
 	// --- consume -----------------------------------------------------------------------------
 
-	type Held = { seq: string; attempt: number; settled: boolean };
+	type Held = { seq: string; attempt: number; id: string; settled: boolean };
 
 	async function* consume(sub: Subscription, signal: AbortSignal): AsyncGenerator<Delivery> {
 		assertOpen();
@@ -803,7 +821,11 @@ export function postgres(options: PostgresOptions): Driver {
 		const releaseHeld = (list: Held[]) =>
 			track(
 				pool
-					.query(statements.release, [list.map((h) => h.seq), list.map((h) => h.attempt)])
+					.query(statements.release, [
+						list.map((h) => h.seq),
+						list.map((h) => h.attempt),
+						list.map((h) => h.id)
+					])
 					.then(notifyRows, onError)
 			);
 
@@ -833,17 +855,19 @@ export function postgres(options: PostgresOptions): Driver {
 			};
 			const body = row.body as Uint8Array;
 			return {
-				id: row.id as string,
+				id: h.id,
 				headers: row.headers as Headers,
 				// pg hands out a Buffer, possibly a view into a shared pool: copy into a plain Uint8Array.
 				body: new Uint8Array(body),
 				attempt: h.attempt,
-				ack: () => settle(() => pool.query(statements.ack, [h.seq, h.attempt])),
+				ack: () => settle(() => pool.query(statements.ack, [h.seq, h.attempt, h.id])),
 				retry: (delayMs) =>
 					settle(() =>
 						// Notified even when the delay is long: a consumer asleep until its next poll has to
 						// set its timer by the new row, and only it knows how long it sleeps.
-						pool.query(statements.retry, [h.seq, h.attempt, Math.max(0, delayMs)]).then(notifyRows)
+						pool
+							.query(statements.retry, [h.seq, h.attempt, h.id, Math.max(0, delayMs)])
+							.then(notifyRows)
 					),
 				deadLetter: (headers) =>
 					settle(() =>
@@ -851,16 +875,19 @@ export function postgres(options: PostgresOptions): Driver {
 							.query(statements.deadLetter, [
 								h.seq,
 								h.attempt,
+								h.id,
 								sub.deadLetterTopic,
 								JSON.stringify(headers)
 							])
 							.then(notifyRows)
 					),
 				release: () =>
-					settle(() => pool.query(statements.release, [[h.seq], [h.attempt]]).then(notifyRows)),
+					settle(() =>
+						pool.query(statements.release, [[h.seq], [h.attempt], [h.id]]).then(notifyRows)
+					),
 				extend: async () => {
 					if (h.settled || closed) return;
-					await track(pool.query(statements.extend, [h.seq, h.attempt, sub.leaseMs]));
+					await track(pool.query(statements.extend, [h.seq, h.attempt, h.id, sub.leaseMs]));
 				}
 			};
 		};
@@ -886,7 +913,12 @@ export function postgres(options: PostgresOptions): Driver {
 							.sort((a, b) => (BigInt(a.seq as string) < BigInt(b.seq as string) ? -1 : 1))
 							.map((row) => ({
 								row,
-								h: { seq: String(row.seq), attempt: Number(row.attempt), settled: false }
+								h: {
+									seq: String(row.seq),
+									attempt: Number(row.attempt),
+									id: row.id as string,
+									settled: false
+								}
 							}));
 						for (const { h } of claimed) held.add(h);
 						if (signal.aborted) onAbort();
@@ -967,7 +999,7 @@ export function postgres(options: PostgresOptions): Driver {
 				);
 			} else {
 				// A very large batch is split into several statements; keep it atomic.
-				const client = await pool.connect();
+				const client = await borrow();
 				let failed = false;
 				try {
 					await client.query('BEGIN');

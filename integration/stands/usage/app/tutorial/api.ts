@@ -28,11 +28,11 @@ app.post('/orders', async (c) => {
 			// Stored in the same transaction: no order without its email, no email without its order.
 			await publishIn(client, messages);
 			await client.query('COMMIT');
-		} catch (error) {
-			await client.query('ROLLBACK');
-			throw error;
-		} finally {
 			client.release();
+		} catch (error) {
+			// Closes the connection, which rolls back: it may be broken, or lead to a server gone read-only.
+			client.release(true);
+			throw error;
 		}
 	} catch (error) {
 		if (error instanceof ValidationError) {

@@ -19,7 +19,9 @@ const driver = postgres({ pool });
 
 `pg` is an optional peer dependency. The driver only calls `pool.query` and `pool.connect`, so any
 pool with the same shape works. It never ends your pool: `driver.close()` stops consumers and
-releases the connection it holds for `LISTEN`.
+releases the connection it holds for `LISTEN`. In production give the pool the timeouts and the
+listeners of [Dead connections](#dead-connections): without them a restart of the database can end
+the process.
 
 ## Options
 
@@ -93,8 +95,9 @@ behaves the same way.
 Consuming claims rows with `FOR UPDATE SKIP LOCKED` in one short statement that moves `visible_at`
 `leaseMs` ahead and adds one to `attempt`. No transaction stays open while your handler runs, so a
 slow handler cannot hold back vacuum. When a lease expires the row is claimable again by the same
-query, so there is no reaper. A settle call only touches the row if its `attempt` still matches, so
-a late `ack` after redelivery does nothing.
+query, so there is no reaper. A settle call only touches the row if its `id` and `attempt` still
+match, so a late `ack` after redelivery does nothing, and neither does one that arrives after a
+[failover](#failover) or a restore gave the row's `seq` to another message.
 
 - `ack` deletes the row. This version keeps no history of completed messages.
 - `retry(delayMs)` moves `visible_at` forward and clears the claim.
@@ -124,13 +127,16 @@ try {
 	await client.query('INSERT INTO orders (id, total) VALUES ($1, $2)', [orderId, total]);
 	await publishIn(client, [message], { schema: 'broker_kit' });
 	await client.query('COMMIT');
-} catch (error) {
-	await client.query('ROLLBACK');
-	throw error;
-} finally {
 	client.release();
+} catch (error) {
+	// Closes the connection, which rolls back: it may be broken, or lead to a server gone read-only.
+	client.release(true);
+	throw error;
 }
 ```
+
+`pg` reports a connection that breaks inside a transaction as an `error` event on the client as
+well: set the listeners of [Dead connections](#dead-connections) on the pool, or it ends the process.
 
 `bus.prepare` builds the message and ensures its topic (and a job's group) on the way, so a
 message from `prepare` is always deliverable. A message you build yourself needs `ensure` for its
@@ -362,6 +368,10 @@ const pool = new Pool({
 	query_timeout: 30_000,
 	connectionTimeoutMillis: 10_000
 });
+// pg also emits a broken connection as an event, on the pool while the connection is idle and on
+// the client inside a transaction. Without a listener that event ends the process.
+pool.on('error', (error) => console.error('postgres pool:', error.message));
+pool.on('connect', (client) => client.on('error', () => {})); // the running query rejects too
 const driver = postgres({ pool });
 ```
 
@@ -371,6 +381,9 @@ const driver = postgres({ pool });
   it longer than the slowest query your application runs on the same pool.
 - `connectionTimeoutMillis` bounds a new connection, which otherwise waits for the kernel's
   connect retries, about two minutes.
+- The two listeners keep the process alive when a connection breaks, on a plain restart of the
+  database too. The driver listens on the clients it borrows itself; the second listener is for your
+  own transactions, such as those with `publishIn`.
 
 In the integration stand a worker was cut off from PostgreSQL for 90 s, and the connections that
 were open stayed black-holed afterwards. With these settings every dead connection was dropped
@@ -378,6 +391,53 @@ during the outage and work resumed within a second of the network coming back. W
 were still handled through new connections, but the `LISTEN` connection never came back. A
 partition that heals without losing the connections (the cable plugged back in) recovers either
 way, through TCP retransmission, 15 to 20 s after the network returns with the defaults.
+
+## Failover
+
+When a standby is promoted, the driver carries on by itself as soon as new connections reach the
+new primary: consumers claim again, the `LISTEN` connection is reopened, and sends stop failing.
+Nothing has to be restarted. What it needs from the setup:
+
+- **One address that follows the primary**: the writer endpoint of a managed service, a virtual IP
+  or a proxy such as HAProxy in front of Patroni. `pg` connects to a single host; it has no
+  counterpart of libpq's host list with `target_session_attrs=read-write`.
+- **The timeouts and listeners of [Dead connections](#dead-connections)**, since a primary that
+  loses power closes no connection.
+- **The old primary kept away from clients** (fenced) once the standby is promoted. Two servers that
+  both accept writes are two queues, and the driver cannot tell. Failover managers take care of this.
+
+What survives depends on the replication:
+
+- **Synchronous** (`synchronous_standby_names` set, `synchronous_commit` at `on`): a commit is
+  confirmed once a synchronous standby has it on disk. When that standby is the one promoted, no
+  confirmed message is lost, and only the work in flight is handled again.
+- **Asynchronous** (the default): the commits the standby had not received are undone. Messages sent
+  in that window are gone from the queue although `enqueue` resolved. Messages sent before it and
+  handled in it are **back in the queue and handled again**, however many there were, with their
+  attempt numbers as they were before. A `dedupKey` first used in it is forgotten. How long the
+  window is depends on the replication lag at the failure: watch `pg_stat_replication`.
+- **A planned switchover** loses nothing even with an asynchronous standby, as long as the standby
+  is connected and streaming: a primary that shuts down cleanly first sends it everything. Check
+  `pg_stat_replication` before you start.
+
+A handler that was still running when an asynchronous failover undid its claim may finish after the
+new primary gave the same message to another worker, with the same attempt number. The driver cannot
+tell the two apart, so what the first handler reports (done, retry, dead letter) then applies to
+the message while the second one is still at it.
+
+While the address points at a server that is still a standby, everything that writes fails with
+SQLSTATE `25006` (`cannot execute ... in a read-only transaction`, or `cannot execute LISTEN during
+recovery`). Sends reject with it, and the driver reports it to its `onError` and retries with waits
+of up to 5 s (or `pollIntervalMs`, when that is longer). A connection that got this answer must not go back to the pool, or the pool may keep a
+connection to the old server after the address has moved. The driver closes its own; in your
+transactions call `client.release(true)` after an error, as in
+[Transactional enqueue](#transactional-enqueue).
+
+The integration stand promotes a streaming standby behind a proxy in four ways: the primary killed
+with replication cut off a few seconds earlier, killed with a synchronous standby, shut down
+cleanly, and killed with the promotion 10 s late. The results are in
+[Failure guarantees](../reference/failure-guarantees.md#broker-failover). Patroni, managed services
+and a failover behind PgBouncer have not been tested.
 
 ## Retention and vacuum
 

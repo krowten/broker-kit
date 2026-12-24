@@ -170,6 +170,120 @@ test('a schema dropped under a running driver comes back with the next ensure', 
 	}
 });
 
+test('settling a delivery never touches another message that got the same row number', async () => {
+	// What a promoted replica that missed the last commits does, and a database restored empty.
+	const fresh = `${schema}_reuse`;
+	const [a, b] = [createDriver({ schema: fresh }), createDriver({ schema: fresh })];
+	const [topic, group] = [`t.${unique()}`, 'g1'];
+	const topology = { topics: [{ name: topic, groups: [group] }] };
+	const sub: Subscription = {
+		topic,
+		group,
+		maxInFlight: 10,
+		leaseMs: 30_000,
+		deadLetterTopic: `${topic}.${group}.dlq`
+	};
+	const controllers = [new AbortController(), new AbortController()];
+	const hold = async (driver: Driver, count: number, signal: AbortSignal) => {
+		const iterator = driver.consume(sub, signal)[Symbol.asyncIterator]();
+		const held = [];
+		while (held.length < count) held.push((await iterator.next()).value!);
+		return held;
+	};
+	const rows = async () =>
+		(
+			await admin.query(
+				`SELECT seq::int, topic, id, attempt, visible_at::text, claimed FROM "${fresh}".messages ORDER BY seq`
+			)
+		).rows;
+	try {
+		await a.ensure(topology);
+		await a.publish(Array.from({ length: 6 }, () => message(topic)));
+		const stale = await hold(a, 6, controllers[0]!.signal);
+
+		await admin.query(`DROP SCHEMA "${fresh}" CASCADE`);
+		await b.ensure(topology);
+		await b.publish(Array.from({ length: 6 }, () => message(topic)));
+		await hold(b, 6, controllers[1]!.signal);
+		const before = await rows();
+		expect(before.map((row) => [row.seq, row.attempt])).toEqual(
+			[1, 2, 3, 4, 5, 6].map((seq) => [seq, 1])
+		);
+
+		const [ack, retry, release, dead, extend] = stale;
+		await ack!.ack();
+		await retry!.retry(0);
+		await release!.release();
+		await dead!.deadLetter({ 'bk-dead-letter-reason': 'max-attempts' });
+		await extend!.extend!();
+		// The abort releases what is still held: the extended one and the sixth.
+		controllers[0]!.abort();
+		await a.close();
+		expect(await rows()).toEqual(before);
+	} finally {
+		for (const controller of controllers) controller.abort();
+		await Promise.all([a.close(), b.close()]);
+		await admin.query(`DROP SCHEMA IF EXISTS "${fresh}" CASCADE`);
+	}
+});
+
+test('a connection lost inside a transaction of the driver rejects the call and nothing else', async () => {
+	const fresh = `${schema}_lost`;
+	const app = `bk_lost_${unique()}`;
+	const pool = new Pool({ connectionString: DATABASE_URL, max: 2, application_name: app });
+	pool.on('error', () => {});
+	pools.add(pool);
+	const driver = postgres({ pool, schema: fresh, notify: false, onError: () => {} });
+	const topic = `t.${unique()}`;
+	const topology = { topics: [{ name: topic, groups: ['g1'] }] };
+	const uncaught: unknown[] = [];
+	const onUncaught = (error: unknown) => uncaught.push(error);
+	process.on('uncaughtException', onUncaught);
+	/** Runs `call` against a lock, so it waits in its transaction, and kills its connection there. */
+	const cutOff = async (lock: string, call: () => Promise<void>) => {
+		const blocker = await admin.connect();
+		try {
+			await blocker.query('BEGIN');
+			await blocker.query(lock);
+			const outcome = call().then(
+				() => 'resolved',
+				() => 'rejected'
+			);
+			let killed = 0;
+			while (!killed) {
+				await sleep(20);
+				const { rows } = await admin.query(
+					`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+					WHERE application_name = $1 AND wait_event_type = 'Lock'`,
+					[app]
+				);
+				killed = rows.length;
+			}
+			expect(await outcome).toBe('rejected');
+			await sleep(50);
+		} finally {
+			await blocker.query('ROLLBACK');
+			blocker.release();
+		}
+	};
+	try {
+		await cutOff(`SELECT pg_advisory_xact_lock(hashtextextended('broker-kit:${fresh}', 0))`, () =>
+			driver.ensure(topology)
+		);
+		await driver.ensure(topology);
+		const big = () => message(topic, { body: new Uint8Array(20 * 1024 * 1024) });
+		await cutOff(`LOCK "${fresh}".messages`, () => driver.publish([big(), big()]));
+		expect(uncaught).toEqual([]);
+		await driver.publish([message(topic)]);
+		expect((await driver.stats!(topic, 'g1')).waiting).toBe(1);
+	} finally {
+		process.off('uncaughtException', onUncaught);
+		await driver.close();
+		await endPool(pool);
+		await admin.query(`DROP SCHEMA IF EXISTS "${fresh}" CASCADE`);
+	}
+}, 30_000);
+
 test('NOTIFY wakes an idle consumer long before the poll interval; polling-only mode waits for it', async () => {
 	const topic = `wake.${unique()}`;
 	const timeToDelivery = async (notify: boolean, pollIntervalMs: number) => {

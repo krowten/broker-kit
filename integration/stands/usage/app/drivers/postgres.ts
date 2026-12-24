@@ -43,11 +43,11 @@ try {
 	await client.query('INSERT INTO orders (id, total) VALUES ($1, $2)', [orderId, total]);
 	await publishIn(client, [message], { schema: 'broker_kit' });
 	await client.query('COMMIT');
-} catch (error) {
-	await client.query('ROLLBACK');
-	throw error;
-} finally {
 	client.release();
+} catch (error) {
+	// Closes the connection, which rolls back: it may be broken, or lead to a server gone read-only.
+	client.release(true);
+	throw error;
 }
 // #endregion
 
@@ -104,6 +104,10 @@ await pool.end();
 		query_timeout: 30_000,
 		connectionTimeoutMillis: 10_000
 	});
+	// pg also emits a broken connection as an event, on the pool while the connection is idle and on
+	// the client inside a transaction. Without a listener that event ends the process.
+	pool.on('error', (error) => console.error('postgres pool:', error.message));
+	pool.on('connect', (client) => client.on('error', () => {})); // the running query rejects too
 	const driver = postgres({ pool });
 	// #endregion
 	await exercise(driver, 'postgres-timeouts');

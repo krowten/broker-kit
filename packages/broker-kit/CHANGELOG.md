@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- PostgreSQL: a worker that settled a delivery late could delete, retry or dead-letter another
+  message. It took a promoted standby that had missed the last commits, or a database restored
+  empty or from a backup: both number new rows from an earlier point, and a delivery was matched
+  by row number and attempt only. It is matched by the message id as well now.
+- PostgreSQL: a connection that broke while the driver created its schema or sent a batch over
+  32 MiB no longer ends the process with an unhandled `error` event. The call rejects, as before.
+- Docs: the PostgreSQL examples keep the process alive when a connection breaks inside your own
+  transaction (`pool.on('connect', ...)`, `client.release(true)`); the old ones did not. If you
+  copied them, take the new ones over. A new section covers failover.
+
 ## 0.3.0
 
 - A worker that lost the broker now waits at most 5 s between attempts to reconnect, not 30 s, so it

@@ -201,15 +201,16 @@ broker may have it, and sending again can deliver it twice unless it has a `dedu
 driver that deduplicates). [Failure guarantees](./failure-guarantees.md) says what a failed send
 promises and how long it can take. Observed with a broker restart in the integration stand:
 
-| Driver     | Typical error                                                                                             | Stored?                                       |
-| ---------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| PostgreSQL | `pg` errors: `connect ECONNREFUSED`, `Connection terminated unexpectedly`                                 | No, unless the connection broke during commit |
-| RabbitMQ   | `Could not open the RabbitMQ connection`, at once                                                         | No                                            |
-| RabbitMQ   | `the RabbitMQ connection was lost before the confirmation`                                                | Maybe                                         |
-| RabbitMQ   | `RabbitMQ did not confirm the message within … ms`, after `publishTimeoutMs` (a resource alarm)           | Maybe                                         |
-| NATS       | `Publishing to topic "…" failed (the server may have stored it all the same …): timeout`, after about 5 s | Maybe                                         |
-| Redis      | `Socket closed unexpectedly` while the command was in flight                                              | Maybe                                         |
-| Redis      | `connect ECONNREFUSED`, `CLUSTERDOWN The cluster is down`                                                 | No                                            |
+| Driver     | Typical error                                                                                                                                 | Stored?                                       |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| PostgreSQL | `pg` errors: `connect ECONNREFUSED`, `Connection terminated unexpectedly`                                                                     | No, unless the connection broke during commit |
+| PostgreSQL | `cannot execute … in a read-only transaction` (SQLSTATE `25006`): a standby not promoted yet, see [Failover](../drivers/postgres.md#failover) | No                                            |
+| RabbitMQ   | `Could not open the RabbitMQ connection`, at once                                                                                             | No                                            |
+| RabbitMQ   | `the RabbitMQ connection was lost before the confirmation`                                                                                    | Maybe                                         |
+| RabbitMQ   | `RabbitMQ did not confirm the message within … ms`, after `publishTimeoutMs` (a resource alarm)                                               | Maybe                                         |
+| NATS       | `Publishing to topic "…" failed (the server may have stored it all the same …): timeout`, after about 5 s                                     | Maybe                                         |
+| Redis      | `Socket closed unexpectedly` while the command was in flight                                                                                  | Maybe                                         |
+| Redis      | `connect ECONNREFUSED`, `CLUSTERDOWN The cluster is down`                                                                                     | No                                            |
 
 A RabbitMQ send fails within a millisecond while the broker is down, so a retry loop needs a
 delay of its own. Under a resource alarm the declarations of `ensure` wait the same

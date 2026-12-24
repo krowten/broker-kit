@@ -125,7 +125,10 @@ export const db = new pg.Pool({
 	query_timeout: 30_000,
 	connectionTimeoutMillis: 10_000
 });
+// A connection that breaks is an event too, and without a listener it ends the process: on the pool
+// while the connection is idle, on the client inside a transaction (there the query rejects as well).
 db.on('error', (error) => console.error('postgres pool:', error.message));
+db.on('connect', (client) => client.on('error', () => {}));
 
 export const bus = createBus({ driver: postgres({ pool: db }), source: SERVICE });
 
@@ -215,11 +218,11 @@ app.post('/orders', async (c) => {
 			// Stored in the same transaction: no order without its email, no email without its order.
 			await publishIn(client, messages);
 			await client.query('COMMIT');
-		} catch (error) {
-			await client.query('ROLLBACK');
-			throw error;
-		} finally {
 			client.release();
+		} catch (error) {
+			// Closes the connection, which rolls back: it may be broken, or lead to a server gone read-only.
+			client.release(true);
+			throw error;
 		}
 	} catch (error) {
 		if (error instanceof ValidationError) {

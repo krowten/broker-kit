@@ -39,7 +39,10 @@ Each point links to the page that explains it and shows the code.
 ## PostgreSQL
 
 - [ ] The pool has `keepAlive`, `query_timeout` and `connectionTimeoutMillis`, so a silent
-      connection fails instead of hanging. [Dead connections](../drivers/postgres.md#dead-connections)
+      connection fails instead of hanging, and `error` listeners on the pool and its clients, so a
+      broken one does not end the process. [Dead connections](../drivers/postgres.md#dead-connections)
+- [ ] With a standby: the pool connects to an address that follows the primary, and you know whether
+      a failover may lose the last commits. [Failover](../drivers/postgres.md#failover)
 - [ ] The pool is large enough: every consumer claims through it, and the `LISTEN` connection
       holds one for good. With `notify` on, `max: 1` leaves no connection for anything else, and
       the driver refuses such a pool when it is created.
