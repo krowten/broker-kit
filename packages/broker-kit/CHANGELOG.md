@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - PostgreSQL: a worker that settled a delivery late could delete, retry or dead-letter another
   message. It took a promoted standby that had missed the last commits, or a database restored

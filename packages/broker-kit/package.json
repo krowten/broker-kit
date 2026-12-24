@@ -1,6 +1,6 @@
 {
 	"name": "broker-kit",
-	"version": "0.3.0",
+	"version": "0.3.1",
 	"description": "Background jobs and service-to-service messaging for TypeScript over PostgreSQL, RabbitMQ, NATS JetStream and Redis Streams, with CloudEvents messages and OpenTelemetry tracing.",
 	"license": "MIT",
 	"author": {
