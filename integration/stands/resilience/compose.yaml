@@ -66,6 +66,54 @@ services:
       interval: 2s
       retries: 30
 
+  # A PostgreSQL primary and its streaming standby for the `postgres-replica` column, reached through
+  # Toxiproxy's `pg-ha` proxy (5433) like a managed service's endpoint. `run.ts` replaces the pair
+  # before every scenario: a promoted standby cannot go back to following on its own.
+  pg-primary:
+    image: postgres:18
+    restart: 'no'
+    environment: &pg
+      POSTGRES_USER: broker_kit
+      POSTGRES_PASSWORD: broker_kit
+      POSTGRES_DB: broker_kit
+    configs:
+      - source: pg-replication
+        target: /docker-entrypoint-initdb.d/replication.sh
+    # The container outlives its server: Toxiproxy hangs for a minute on a proxy whose upstream host
+    # is gone, while a dead server on a live host refuses at once.
+    entrypoint: ['sh', '-c']
+    command: ['docker-entrypoint.sh postgres; exec sleep infinity']
+    stop_grace_period: 0s
+    healthcheck:
+      # Over TCP: the server the image runs while it initializes listens on its socket only.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U broker_kit']
+      interval: 2s
+      retries: 30
+  pg-standby:
+    image: postgres:18
+    restart: 'no'
+    user: postgres
+    environment:
+      <<: *pg
+      PGPASSWORD: broker_kit
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    entrypoint: ['sh', '-ec']
+    command:
+      - |
+        pg_basebackup -h pg-primary -U broker_kit -D "$$PGDATA" -R -X stream -c fast
+        exec postgres
+    healthcheck:
+      # Following the primary, or promoted.
+      test:
+        - CMD-SHELL
+        - >-
+          psql -U broker_kit -Atc "SELECT NOT pg_is_in_recovery() OR EXISTS
+          (SELECT FROM pg_stat_wal_receiver WHERE status = 'streaming')" | grep -q t
+      interval: 2s
+      retries: 30
+
   # A three-node Redis Cluster in one container for the `redis-cluster` column, as in the root
   # compose.yaml, but announcing the container's address on this network.
   redis-cluster:
@@ -197,3 +245,8 @@ services:
         FROM alpine:3.22
         RUN apk add --no-cache nftables iproute2
     profiles: [tools]
+
+configs:
+  pg-replication:
+    content: |
+      echo 'host replication all all scram-sha-256' >> "$$PGDATA/pg_hba.conf"

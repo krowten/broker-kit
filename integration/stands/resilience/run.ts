@@ -77,8 +77,8 @@ type Runtime = keyof typeof runtimes;
 /**
  * The service a fault hits per driver. `pgbouncer` is the PostgreSQL driver behind PgBouncer,
  * `nats-cluster` and `rabbitmq-cluster` the drivers on three nodes, where a fault picks its node (a
- * leader), `redis-replica` the Redis driver on a primary with a replica behind Toxiproxy, and
- * `redis-cluster` the Redis driver on a three-node Redis Cluster.
+ * leader), `redis-replica` and `postgres-replica` the drivers on a primary with a replica behind
+ * Toxiproxy, and `redis-cluster` the Redis driver on a three-node Redis Cluster.
  */
 const services = {
 	postgres: 'postgres',
@@ -89,6 +89,7 @@ const services = {
 	'nats-cluster': 'nats-a',
 	'rabbitmq-cluster': 'rmq-a',
 	'redis-replica': 'redis-primary',
+	'postgres-replica': 'pg-primary',
 	'redis-cluster': 'redis-cluster'
 };
 type DriverName = keyof typeof services;
@@ -98,13 +99,15 @@ const startedServices = {
 	pgbouncer: ['postgres', 'pgbouncer'],
 	'nats-cluster': NATS_NODES,
 	'rabbitmq-cluster': RMQ_NODES,
-	'redis-replica': ['redis-primary', 'redis-replica', 'toxiproxy']
+	'redis-replica': ['redis-primary', 'redis-replica', 'toxiproxy'],
+	'postgres-replica': ['pg-primary', 'pg-standby', 'toxiproxy']
 } satisfies Record<DriverName, string | string[]>;
 /** Columns that run only the scenarios that name them in `columns`. */
 const ownOnly = new Set<DriverName>([
 	'nats-cluster',
 	'rabbitmq-cluster',
 	'redis-replica',
+	'postgres-replica',
 	'redis-cluster'
 ]);
 /** Drivers that hand the broker an absolute delivery time from the client's clock (G9). */
@@ -128,6 +131,12 @@ type Fault = (ctx: {
 	note: (text: string) => void;
 	/** A finding of the fault itself, such as a `close()` that took too long. */
 	problem: (text: string) => void;
+	/**
+	 * The broker comes back as it was at this time (replication stopped then): what happened between
+	 * it and the end of the fault is undone. Messages confirmed in between may be lost, and ones
+	 * finished in between may be handled again; everything before and after is held to G1 and G3.
+	 */
+	rolledBackTo: (at: number) => void;
 	/** The scenario's output directory. */
 	out: string;
 }) => Promise<string | void>;
@@ -137,8 +146,10 @@ type Scenario = {
 	fault: Fault;
 	/** How long the fault itself lasts, when that is long: it moves the deadline. */
 	durationMs?: number;
-	/** The only columns the scenario runs in; without it, every column but `nats-cluster`. */
+	/** The only columns the scenario runs in; without it, every column but the `ownOnly` ones. */
 	columns?: DriverName[];
+	/** `postgres-replica`: the primary confirms a commit only once the standby has it on disk. */
+	syncStandby?: boolean;
 	/** `retries`: some jobs fail on purpose (see `failures`) and the worker reads dead letters. */
 	mode?: 'retries';
 	/** The producer schedules the ids ending in 9 (`at`, SCHEDULE_MS ahead); none may come early. */
@@ -417,21 +428,136 @@ const wipe: Fault = async ({ driver }) => {
 };
 
 /**
+ * Points a Toxiproxy proxy at another service and closes the connections it holds. Its API gives up
+ * on a request after 5 s and finishes it in the background, which happens while the proxy still
+ * dials a killed container: so the outcome is read from the list, not from the command.
+ */
+const repoint = async (proxy: string, port: number, upstream: string) => {
+	const listed = async (text: string) => {
+		const { exitCode, stdout } = await toxiproxy(['list']).nothrow();
+		return exitCode === 0 ? stdout.toString().includes(text) : undefined;
+	};
+	await toxiproxy(['delete', proxy]).nothrow();
+	const gone = await until(async () => (await listed(proxy)) === false, 30_000);
+	await toxiproxy(['create', '-l', `0.0.0.0:${port}`, '-u', upstream, proxy]).nothrow();
+	const moved = gone && (await until(async () => (await listed(upstream)) === true, 30_000));
+	if (!moved) throw new Error(`the proxy ${proxy} did not move to ${upstream}`);
+};
+
+/**
  * G10 on Redis: the primary is killed, the replica promoted, and the `redis-ha` proxy pointed at
  * it, as a managed service moves its endpoint. Replication is asynchronous, so the last writes the
  * primary confirmed may be gone.
  */
-const failover: Fault = async ({ note }) => {
+const redisFailover: Fault = async ({ note }) => {
 	await $`docker kill --signal KILL ${PROJECT}-redis-primary-1`.quiet();
 	const offset = (await exec('redis-replica', 'redis-cli', 'info', 'replication').text()).match(
 		/slave_repl_offset:(\d+)/
 	)?.[1];
 	await exec('redis-replica', 'redis-cli', 'replicaof', 'no', 'one');
-	await toxiproxy(['delete', 'redis-ha']);
-	await toxiproxy(['create', '-l', '0.0.0.0:6380', '-u', 'redis-replica:6379', 'redis-ha']);
+	await repoint('redis-ha', 6380, 'redis-replica:6379');
 	note(`replica promoted at offset ${offset ?? '?'}`);
 	return 'redis-replica';
 };
+
+const psql = async (service: string, query: string) =>
+	(
+		await exec(service, 'psql', '-U', 'broker_kit', '-v', 'ON_ERROR_STOP=1', '-Atc', query).text()
+	).trim();
+const usePrimary = () => repoint('pg-ha', 5433, 'pg-primary:5432');
+const useStandby = () => repoint('pg-ha', 5433, 'pg-standby:5432');
+/** Every process of the server at once, as a host that loses power; not the container (compose.yaml). */
+const killPrimary = async () => {
+	const serverUser = ['exec', '-T', '-u', 'postgres', 'pg-primary'];
+	await compose([...serverUser, 'sh', '-c', 'kill -KILL -1'])
+		.nothrow()
+		.quiet();
+	const { exitCode } = await exec('pg-primary', 'pg_isready', '-h', '127.0.0.1').nothrow();
+	if (exitCode === 0) throw new Error('the primary survived the kill');
+};
+const stopPrimary = () =>
+	compose(['exec', '-T', '-u', 'postgres', 'pg-primary', 'pg_ctl', 'stop', '-m', 'fast']).quiet();
+const promote = async () => {
+	if ((await psql('pg-standby', 'SELECT pg_promote()')) !== 't')
+		throw new Error('the standby was not promoted');
+};
+
+/** A primary with an empty database and a standby that follows it, in place of the last scenario's. */
+async function freshPair(sync = false) {
+	await compose(['rm', '-fsv', 'pg-primary', 'pg-standby']).quiet();
+	await compose(['up', '-d', '--wait', 'pg-standby']).quiet();
+	await usePrimary();
+	// On the running primary, after the standby copied its settings: the promoted standby has no
+	// standby of its own to wait for.
+	if (sync) {
+		await psql('pg-primary', `ALTER SYSTEM SET synchronous_standby_names = '*'`);
+		await psql('pg-primary', 'SELECT pg_reload_conf()');
+	}
+	const following = async () =>
+		(await psql('pg-primary', 'SELECT sync_state FROM pg_stat_replication')) ===
+		(sync ? 'sync' : 'async');
+	if (!(await until(following, 30_000))) throw new Error('the standby does not follow');
+}
+
+/** Runs `act` with w1 paused for a second before it, so there is a backlog for it to hit. */
+const withBacklog = async (act: () => Promise<unknown>) => {
+	const w1 = container('w1');
+	await $`docker pause ${w1}`.quiet();
+	try {
+		await sleep(1_000);
+		await act();
+	} finally {
+		await $`docker unpause ${w1}`.quiet();
+	}
+};
+
+/**
+ * G10 on PostgreSQL, asynchronous: the standby stops receiving, the primary goes on confirming for
+ * a few seconds and is killed, the standby is promoted and the endpoint moves to it. What happened
+ * in those seconds is undone: sends are lost, and handled messages are back in the queue. w1 has
+ * a backlog at each of the two moments: the first to undo, the second to lose.
+ */
+const pgFailover: Fault = async ({ note, problem, rolledBackTo }) => {
+	const alone = async () =>
+		(await psql('pg-primary', 'SELECT count(*) FROM pg_stat_replication')) === '0';
+	let cut = 0;
+	await withBacklog(async () => {
+		cut = Date.now();
+		await psql('pg-standby', `ALTER SYSTEM SET primary_conninfo = ''`);
+		await psql('pg-standby', 'SELECT pg_reload_conf()');
+		if (!(await until(alone, 10_000))) problem('the standby went on receiving');
+	});
+	rolledBackTo(cut);
+	await sleep(2_000);
+	await withBacklog(killPrimary);
+	note(`${((Date.now() - cut) / 1000).toFixed(1)} s of commits not replicated`);
+	await promote();
+	await useStandby();
+	return 'pg-standby';
+};
+
+/** The endpoint moves to the standby before it is promoted: for 10 s the server is read-only. */
+const pgLatePromotion: Fault = async ({ note, problem }) => {
+	await withBacklog(killPrimary);
+	await useStandby();
+	await sleep(10_000);
+	const { stderr } = await $`docker logs ${container('producer')}`.quiet();
+	const refused = stderr.toString().match(/read-only transaction/g)?.length ?? 0;
+	if (refused) note(`${refused} sends refused as read-only`);
+	else problem('no send met the read-only standby');
+	await promote();
+	return 'pg-standby';
+};
+
+/** The primary goes down, by SIGKILL or a clean shutdown, and the standby takes over at once. */
+const pgTakeover =
+	(how: 'kill' | 'stop'): Fault =>
+	async () => {
+		await withBacklog(how === 'kill' ? killPrimary : stopPrimary);
+		await promote();
+		await useStandby();
+		return 'pg-standby';
+	};
 
 /**
  * G6: `bus.close()` while the broker is frozen or w1 is cut off silently. w1 gets SIGTERM 3 s into
@@ -592,7 +718,44 @@ const scenarios: Record<string, Scenario> = {
 		columns: ['redis-replica'],
 		mayLose: true,
 		breaks: 'worker',
-		fault: failover
+		fault: redisFailover
+	},
+	'failover-async': {
+		workers: ['w1'],
+		columns: ['postgres-replica'],
+		// Slow enough that the producer is still sending after the standby took over.
+		pace: 50,
+		mayLose: true,
+		breaks: 'worker',
+		fault: pgFailover
+	},
+	'failover-sync': {
+		workers: ['w1'],
+		columns: ['postgres-replica'],
+		syncStandby: true,
+		mode: 'retries',
+		schedule: true,
+		breaks: 'worker',
+		fault: pgTakeover('kill')
+	},
+	// Nothing may be lost here either: a primary that shuts down cleanly first sends the standby
+	// everything it has.
+	switchover: {
+		workers: ['w1'],
+		columns: ['postgres-replica'],
+		pace: 50,
+		breaks: 'worker',
+		fault: pgTakeover('stop')
+	},
+	'failover-late': {
+		workers: ['w1'],
+		columns: ['postgres-replica'],
+		syncStandby: true,
+		pace: 50,
+		durationMs: 10_000,
+		breaks: 'worker',
+		refusesSends: true,
+		fault: pgLatePromotion
 	},
 	'bun-broker-restart': { workers: ['w1'], runtime: 'bun', breaks: 'worker', fault: restart },
 	'deno-broker-restart': { workers: ['w1'], runtime: 'deno', breaks: 'worker', fault: restart },
@@ -863,6 +1026,7 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 		mayLose,
 		breaks,
 		refusesSends,
+		syncStandby,
 		durationMs = 0
 	} = scenarios[name]!;
 	current = `${driver}-${name}`;
@@ -914,6 +1078,7 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 	const finished = (id: string, ok: Set<string>, dead: Set<string>) =>
 		mode && failures(id) === Infinity ? dead.has(id) : ok.has(id);
 	try {
+		if (driver === 'postgres-replica') await freshPair(syncStandby);
 		const producerEnv = {
 			...env,
 			NAME: 'producer',
@@ -934,6 +1099,8 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 		const faultProblems: string[] = [];
 		const note = (text: string) => void faultNotes.push(text);
 		const problem = (text: string) => void faultProblems.push(text);
+		let undoneFrom = Infinity;
+		const rolledBackTo = (at: number) => void (undoneFrom = at);
 		let faultAt: number;
 		let hit = services[driver];
 		if (downAtStart) {
@@ -952,7 +1119,7 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 				throw new Error(`fewer than ${COUNT / 3} jobs handled before the fault`);
 			}
 			faultAt = Date.now();
-			hit = (await fault({ driver, start, note, problem, out })) ?? hit;
+			hit = (await fault({ driver, start, note, problem, rolledBackTo, out })) ?? hit;
 		}
 		const liftedAt = Date.now();
 		if (/^(worker|close)-/.test(name)) stopped.add('w1');
@@ -966,7 +1133,10 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 
 		/** Confirmed ids and when; with `mayLose`, the ones confirmed before the fault ended may be gone. */
 		const sent = new Map<string, number>();
-		const required = (id: string) => !mayLose || sent.get(id)! >= liftedAt;
+		const required = (id: string) => {
+			const at = sent.get(id)!;
+			return !mayLose || at >= liftedAt || (undoneFrom < Infinity && at < undoneFrom);
+		};
 		const ok = new Set<string>();
 		const dead = new Set<string>();
 		let stats = '';
@@ -1035,7 +1205,18 @@ async function scenario(driver: DriverName, name: string): Promise<string> {
 			all.filter((r) => r.ok),
 			(r) => r.msg
 		);
-		const again = [...perMessage.values()].reduce((n, list) => n + list.length - 1, 0);
+		// Successful runs that another one followed; `undone` are the ones the broker had forgotten.
+		const repeats = [...perMessage.values()].flatMap((list) =>
+			list.toSorted((a, b) => a.end - b.end).slice(0, -1)
+		);
+		const undone = repeats.filter(
+			(first) => first.end >= undoneFrom && first.end < liftedAt
+		).length;
+		if (undoneFrom < Infinity)
+			notes.push(`${undone} handled again after their acknowledgement was undone`);
+		if (undoneFrom < Infinity && !(undone && lost.length))
+			problems.push('the failover undid nothing, so the scenario showed nothing');
+		const again = repeats.length - undone;
 		const bound = (driver.startsWith('rabbitmq') ? PREFETCH : CONCURRENCY) * workers.length;
 		if (again > bound)
 			problems.push(`${again} messages handled twice, more than ${bound} in flight`);

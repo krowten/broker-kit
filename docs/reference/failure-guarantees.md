@@ -31,8 +31,9 @@ this page come from its last full run.
 When `enqueue` or `publish` resolves, the message will be handled at least once, or end up in the
 dead letters. This holds through `SIGKILL` of the producer or the worker, a broker restart or
 freeze, a cut, slow or silently partitioned network, and connections that a NAT or load balancer
-dropped without telling either side. In every scenario of the stand, every message the producer got
-a confirmation for was handled.
+dropped without telling either side. In every scenario of the stand where the broker kept its data,
+every message the producer got a confirmation for was handled. Where it did not, see
+[Broker failover](#broker-failover) and [A broker that lost its data](#a-broker-that-lost-its-data).
 
 ## A failed send says so
 
@@ -56,8 +57,9 @@ in a process that must not wait out an outage (see [Redis: Dead connections](../
 
 After a failure, only the messages a worker held and the broker had not taken an acknowledgement for
 are delivered again. A message whose acknowledgement the broker took is not delivered again, and the
-attempt number of a message never goes down (except after a Redis failover, which can roll back
-delivery counters).
+attempt number of a message never goes down. The exception is a
+[failover](#broker-failover) to an asynchronous replica of Redis or PostgreSQL, which can undo
+acknowledgements and attempts the old primary had already taken.
 
 How many a worker can hold depends on the driver:
 
@@ -73,7 +75,8 @@ buffer, and their acknowledgements are lost with the connection: the broker deli
 Set `prefetch` to `concurrency` to bring the bound down to `concurrency`, at the cost of throughput.
 
 In the stand, with 5 handlers per worker, PostgreSQL, NATS and Redis never saw more than 5
-duplicates per scenario and RabbitMQ (prefetch 10) up to 8. A send that failed with "maybe" and was
+duplicates per scenario and RabbitMQ (prefetch 10) up to 8; only the asynchronous PostgreSQL
+failover brought back more. A send that failed with "maybe" and was
 sent again is a second message, not a redelivery; give it a `dedupKey` if that matters.
 
 ## Recovery on its own within 30 s
@@ -175,12 +178,21 @@ survive is up to the broker:
 | RabbitMQ   | quorum queues on 3 nodes         | kept: a send is confirmed after a majority wrote it                         |
 | NATS       | 3 nodes, `replicas: 3`           | kept: a publish is confirmed after a quorum stored it                       |
 | Redis      | a replica promoted to primary    | the last writes before the failure can be lost: replication is asynchronous |
-| PostgreSQL | an asynchronous replica promoted | the last commits can be lost; with a synchronous replica, kept              |
+| PostgreSQL | a synchronous standby promoted   | kept, if the standby promoted is the synchronous one                        |
+| PostgreSQL | an asynchronous standby promoted | the last commits before the failure can be lost                             |
 
 In the stand the node that led a RabbitMQ quorum queue or a NATS stream (or its consumer, or the
 NATS meta group) was killed under traffic, retries and delayed messages included, and nothing
 confirmed was lost. The Redis replica took over without losing anything in that run, but nothing
-stops it from doing so. PostgreSQL failover is not covered by the stand yet.
+stops it from doing so.
+
+On PostgreSQL the stand killed the primary of a synchronous standby under traffic, with retries and
+delayed messages waiting, and shut down the primary of an asynchronous one cleanly: nothing
+confirmed was lost, and duplicates stayed within the work in flight. With replication cut off about
+4 s before the kill, some 20 confirmed messages were never handled, and 25 that had been handled
+were handled again: an asynchronous failover undoes acknowledgements as well as sends, so handlers
+have to tolerate more duplicates than after any other failure. See
+[PostgreSQL: Failover](../drivers/postgres.md#failover).
 
 ## A broker that lost its data
 

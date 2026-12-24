@@ -92,8 +92,8 @@ Later: Bun and Deno as runtimes, the full cross product of broker and client ver
 
 ### resilience
 
-Runs in about 3 hours 10 minutes (120 scenarios); `DRIVERS` runs one column at a time, and CI
-runs it as six parallel jobs: one per driver column, `pgbouncer` included, and one for the four
+Runs in about 3 hours 15 minutes (124 scenarios); `DRIVERS` runs one column at a time, and CI
+runs it as six parallel jobs: one per driver column, `pgbouncer` included, and one for the five
 cluster and replica columns. Its own compose project, `bk-resilience` (`stands/resilience/compose.yaml`),
 holds the same broker images and settings as the root `compose.yaml` plus PgBouncer
 (`edoburu/pgbouncer:v1.26.1-p0`, transaction pooling) and Toxiproxy (`ghcr.io/shopify/toxiproxy:2.13.0`,
@@ -103,12 +103,13 @@ that project's network running `app/app.mjs` from the tarball installed with npm
 and for the workers of two scenarios `oven/bun:1.4-alpine` and `denoland/deno:alpine-2.9.8`.
 
 The columns are the four drivers plus `pgbouncer` (the PostgreSQL driver through PgBouncer with
-`notify: false` and a 500 ms poll, as its page prescribes) and four that run only their own
+`notify: false` and a 500 ms poll, as its page prescribes) and five that run only their own
 scenarios: `nats-cluster` (three `nats:2.15-alpine` nodes with JetStream, the driver with
 `replicas: 3`), `rabbitmq-cluster` (three `rabbitmq:4.4-management` nodes, quorum queues with three
 replicas; the client connects to the next node each time the driver reconnects), `redis-replica`
 (a primary and a replica, reached through a Toxiproxy proxy on 6380 the way a managed service's
-endpoint is reached) and `redis-cluster` (a three-node Redis Cluster in one container, as in the
+endpoint is reached), `postgres-replica` (a primary and a streaming standby behind a proxy on 5433,
+replaced by a fresh pair before every scenario) and `redis-cluster` (a three-node Redis Cluster in one container, as in the
 root `compose.yaml`). The single NATS server has a 128 MB JetStream storage limit, which the
 overflow scenario fills. PgBouncer runs every scenario but the runtime ones; its network scenarios go through a
 Toxiproxy proxy on 6432. Clients use the options the driver pages prescribe against dead
@@ -170,6 +171,19 @@ breaks something:
 - **failover** (`redis-replica` only): the primary is killed, the replica promoted
   (`REPLICAOF NO ONE`) and the proxy pointed at it. Replication is asynchronous, so the line counts
   what the primary had confirmed and the replica never got, without failing on it;
+- **failover-async** (`postgres-replica` only): the standby stops receiving, the primary goes on confirming for
+  about 3 s and every process of it is killed, the standby is promoted (`pg_promote()`) and the
+  proxy pointed at it. The worker is paused for a second before each of the two moments, so there
+  is a backlog whose acknowledgements are undone and one that is lost. The line counts both and
+  fails when either is zero. Messages from before the replication stopped and after the takeover
+  are held to the usual checks;
+- **failover-sync** (`postgres-replica` only): the retry scenario, with jobs scheduled 20 s ahead,
+  on a synchronous standby; the primary is killed. Nothing may be lost;
+- **switchover** (`postgres-replica` only): the primary shuts down cleanly (`pg_ctl stop -m fast`)
+  and the asynchronous standby takes over. Nothing may be lost;
+- **failover-late** (`postgres-replica` only): the primary is killed and the proxy points at the
+  synchronous standby 10 s before it is promoted. At least one send must be refused as read-only,
+  and nothing may be lost. This one and switchover also pause the worker for a second first;
 - **pooler-restart** (`pgbouncer` only): `docker compose restart` of PgBouncer itself;
 - **leader-kill**, **leader-restart** (both cluster columns), **meta-leader-kill** (`nats-cluster`
   only): SIGKILL or SIGTERM of the node that leads the job's stream (or the meta group), found
@@ -213,7 +227,7 @@ copies either. Each scenario's logs and container output stay in
 `.work/resilience/runs/<column>-<scenario>/`.
 
 Set `DRIVERS` (`postgres`, `rabbitmq`, `nats`, `redis`, `pgbouncer`, `nats-cluster`,
-`rabbitmq-cluster`, `redis-replica`, `redis-cluster`) and `SCENARIOS` (comma-separated) to run part
+`rabbitmq-cluster`, `redis-replica`, `postgres-replica`, `redis-cluster`) and `SCENARIOS` (comma-separated) to run part
 of the matrix:
 
 ```sh
@@ -223,6 +237,7 @@ DRIVERS=nats SCENARIOS=retries-restart bun run stand resilience
 Later:
 
 - a Redis Cluster primary failing over or a slot moving while consumers run;
+- PostgreSQL failing over behind PgBouncer, or under Patroni;
 - Bun and Deno for the other scenarios.
 
 ### usage

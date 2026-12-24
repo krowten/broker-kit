@@ -9,5 +9,6 @@
 		"listen": "0.0.0.0:6380",
 		"upstream": "redis-primary:6379",
 		"enabled": true
-	}
+	},
+	{ "name": "pg-ha", "listen": "0.0.0.0:5433", "upstream": "pg-primary:5432", "enabled": true }
 ]

@@ -89,8 +89,11 @@ function pool(server) {
 /** The driver and a function that closes what the app opened for it. */
 async function open() {
 	switch (DRIVER) {
-		case 'postgres': {
-			const db = pool(`${host('postgres')}:5432`);
+		case 'postgres':
+		case 'postgres-replica': {
+			// The replica column reaches its primary through Toxiproxy's `pg-ha` proxy, which the
+			// failover points at the promoted standby: a managed service's endpoint.
+			const db = pool(DRIVER === 'postgres' ? `${host('postgres')}:5432` : 'toxiproxy:5433');
 			// A long poll interval: consumers have to be woken by NOTIFY, so a LISTEN connection
 			// that does not come back after a restart shows up as a stalled worker.
 			const driver = postgres({
