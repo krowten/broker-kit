@@ -126,9 +126,9 @@
 		"pg": "^8.23.1",
 		"redis": "^6.4.0",
 		"rhea": "^3.0.5",
-		"typebox": "^1.4.7",
-		"typebox-standard-schema": "^0.1.0",
-		"valibot": "^1.5.0",
+		"typebox": "^1.4.12",
+		"typebox-standard-schema": "^0.6.0",
+		"valibot": "^1.6.0",
 		"zod": "^4.6.7"
 	}
 }
